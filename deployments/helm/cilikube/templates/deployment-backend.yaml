@@ -6,7 +6,18 @@ metadata:
     {{- include "cilikube.labels" . | nindent 4 }}
     app.kubernetes.io/component: backend
 spec:
+  {{- if not .Values.autoscaling.enabled }}
   replicas: {{ .Values.backend.replicas }}
+  {{- end }}
+  strategy:
+    {{- if .Values.highAvailability }}
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+    {{- else }}
+    type: Recreate
+    {{- end }}
   selector:
     matchLabels:
       app.kubernetes.io/name: {{ include "cilikube.name" . }}
@@ -14,11 +25,27 @@ spec:
       app.kubernetes.io/component: backend
   template:
     metadata:
+      annotations:
+        checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+        checksum/secret: {{ include (print $.Template.BasePath "/secret.yaml") . | sha256sum }}
       labels:
         app.kubernetes.io/name: {{ include "cilikube.name" . }}
         app.kubernetes.io/instance: {{ .Release.Name }}
         app.kubernetes.io/component: backend
     spec:
+      terminationGracePeriodSeconds: 60
+      {{- if .Values.highAvailability }}
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/instance: {{ .Release.Name }}
+              app.kubernetes.io/component: backend
+      {{- end }}
+      securityContext:
+        fsGroup: 1001
       {{- if .Values.rbac.create }}
       serviceAccountName: {{ include "cilikube.fullname" . }}
       {{- end }}
@@ -31,35 +58,96 @@ spec:
             - name: http
               containerPort: 8080
           env:
+            - name: CILIKUBE_VELERO_NAMESPACE
+              value: {{ .Values.rbac.veleroNamespace | quote }}
             - name: GIN_MODE
               value: {{ .Values.config.serverMode | quote }}
+            {{- if .Values.oidc.enabled }}
+            {{- if not .Values.oidc.publicClient }}
+            - name: CILIKUBE_OIDC_CLIENT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ required "OIDC confidential client needs oidc.existingSecret" .Values.oidc.existingSecret | quote }}
+                  key: CILIKUBE_OIDC_CLIENT_SECRET
+            {{- end }}
+            {{- with .Values.oidc.existingSecret }}
+            - name: CILIKUBE_OIDC_REVOKE_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ . | quote }}
+                  key: CILIKUBE_OIDC_REVOKE_TOKEN
+                  optional: true
+            {{- end }}
+            {{- end }}
+            {{- with (.Values.loki | default dict).existingSecret }}
+            - name: CILIKUBE_LOKI_TOKENS
+              valueFrom:
+                secretKeyRef:
+                  name: {{ . | quote }}
+                  key: CILIKUBE_LOKI_TOKENS
+            {{- end }}
+            {{- with (.Values.audit | default dict).existingSecret }}
+            - name: CILIKUBE_AUDIT_WEBHOOK_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ . | quote }}
+                  key: CILIKUBE_AUDIT_WEBHOOK_URL
+            - name: CILIKUBE_AUDIT_WEBHOOK_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ . | quote }}
+                  key: CILIKUBE_AUDIT_WEBHOOK_TOKEN
+                  optional: true
+            {{- end }}
+            {{- if eq .Values.database.type "postgresql" }}
+            - name: CILIKUBE_POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ required "PostgreSQL requires database.existingSecret" .Values.database.existingSecret | quote }}
+                  key: CILIKUBE_POSTGRES_PASSWORD
+            {{- end }}
             - name: JWT_SECRET
               valueFrom:
                 secretKeyRef:
-                  name: {{ include "cilikube.fullname" . }}-secrets
+                  name: {{ .Values.secrets.existingSecret | default (printf "%s-secrets" (include "cilikube.fullname" .)) | quote }}
                   key: JWT_SECRET
             - name: ENCRYPTION_KEY
               valueFrom:
                 secretKeyRef:
-                  name: {{ include "cilikube.fullname" . }}-secrets
+                  name: {{ .Values.secrets.existingSecret | default (printf "%s-secrets" (include "cilikube.fullname" .)) | quote }}
                   key: ENCRYPTION_KEY
           volumeMounts:
             - name: config
               mountPath: /app/configs
               readOnly: true
+            {{- if and (eq .Values.database.type "postgresql") .Values.database.caSecret }}
+            - name: ca
+              mountPath: /app/pg-ca
+              readOnly: true
+            {{- end }}
             {{- if .Values.persistence.enabled }}
             - name: data
               mountPath: /app/data
+            - name: data
+              mountPath: /app/uploads
+              subPath: uploads
             {{- end }}
+          startupProbe:
+            httpGet:
+              path: /live
+              port: http
+            periodSeconds: 3
+            failureThreshold: 60
           livenessProbe:
             httpGet:
-              path: /health
+              path: /live
               port: http
             initialDelaySeconds: 20
             periodSeconds: 30
           readinessProbe:
+            timeoutSeconds: 3
             httpGet:
-              path: /health
+              path: /ready
               port: http
             initialDelaySeconds: 10
             periodSeconds: 10
@@ -69,6 +157,14 @@ spec:
         - name: config
           configMap:
             name: {{ include "cilikube.fullname" . }}-config
+        {{- if and (eq .Values.database.type "postgresql") .Values.database.caSecret }}
+        - name: ca
+          secret:
+            secretName: {{ .Values.database.caSecret | quote }}
+            items:
+              - key: ca.crt
+                path: ca.crt
+        {{- end }}
         {{- if .Values.persistence.enabled }}
         - name: data
           persistentVolumeClaim:

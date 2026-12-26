@@ -10,6 +10,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
@@ -26,6 +27,8 @@ const fleetProbeTimeout = 4 * time.Second
 
 // ClusterService provides business logic around cluster management.
 type ClusterService struct {
+	coordinator    *store.Coordinator
+	fleetSlots     chan struct{}
 	k8sManager     *k8s.ClusterManager
 	kubeconfigPath string
 }
@@ -33,6 +36,7 @@ type ClusterService struct {
 // NewClusterService creates a new ClusterService instance.
 func NewClusterService(k8sManager *k8s.ClusterManager, kubeconfigPath string) *ClusterService {
 	return &ClusterService{
+		fleetSlots:     make(chan struct{}, 4),
 		k8sManager:     k8sManager,
 		kubeconfigPath: kubeconfigPath,
 	}
@@ -57,104 +61,135 @@ func (s *ClusterService) ListClusters() []models.ClusterListResponse {
 	return response
 }
 
-// GetFleetSummary fans out lightweight health probes across all registered clusters.
-func (s *ClusterService) GetFleetSummary() *models.FleetSummaryResponse {
-	infos := s.k8sManager.ListClusterInfo()
+// The aggregate endpoint and the individual dashboard reads share this limit.
+// Acquire before spawning so a large fleet cannot create unbounded workers.
+func (s *ClusterService) GetFleetSummary(ctx context.Context, access AccessDecision, id string) *models.FleetSummaryResponse {
+	var infos []k8s.ClusterInfoResponse
+	if id != "" {
+		if info, ok := s.k8sManager.GetStatusFromCache(id); ok && access.AllowsCluster(id) {
+			infos = append(infos, info)
+		}
+	} else {
+		for _, info := range s.k8sManager.ListClusterInfo() {
+			if access.AllowsCluster(info.ID) {
+				infos = append(infos, info)
+			}
+		}
+	}
 	out := &models.FleetSummaryResponse{
 		ActiveClusterID: s.k8sManager.GetActiveClusterID(),
 		Clusters:        make([]models.FleetClusterCard, len(infos)),
 	}
-	if len(infos) == 0 {
-		return out
+	if !access.AllowsCluster(out.ActiveClusterID) {
+		out.ActiveClusterID = ""
 	}
-
 	var wg sync.WaitGroup
-	for i, info := range infos {
+	defer wg.Wait()
+	for i, base := range infos {
+		select {
+		case <-ctx.Done():
+			return out
+		case s.fleetSlots <- struct{}{}:
+		}
 		wg.Add(1)
-		go func(idx int, base k8s.ClusterInfoResponse) {
+		go func() {
 			defer wg.Done()
-			out.Clusters[idx] = s.probeFleetCluster(base)
-		}(i, info)
+			defer func() { <-s.fleetSlots }()
+			out.Clusters[i] = s.probeFleetCluster(ctx, base, access)
+		}()
 	}
-	wg.Wait()
 	return out
 }
 
-func (s *ClusterService) probeFleetCluster(base k8s.ClusterInfoResponse) models.FleetClusterCard {
-	card := models.FleetClusterCard{
-		ID:          base.ID,
-		Name:        base.Name,
-		Server:      base.Server,
-		Version:     base.Version,
-		Status:      base.Status,
-		Source:      base.Source,
-		Environment: base.Environment,
-		Reachable:   false,
+func (s *ClusterService) probeFleetCluster(parent context.Context, base k8s.ClusterInfoResponse, access AccessDecision) (card models.FleetClusterCard) {
+	card = models.FleetClusterCard{
+		ID: base.ID, Name: base.Name, Server: base.Server, Version: base.Version,
+		Status: base.Status, Source: base.Source, Environment: base.Environment,
 	}
-
+	defer func() { card.CollectedAt = time.Now().UTC() }()
 	client, err := s.k8sManager.GetClientByID(base.ID)
 	if err != nil || client == nil || client.Clientset == nil {
 		card.Error = "cluster client unavailable"
-		if err != nil {
-			card.Error = err.Error()
-		}
-		return card
+		return
 	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), fleetProbeTimeout)
+	ctx, cancel := context.WithTimeout(parent, fleetProbeTimeout)
 	defer cancel()
+	collectFleetCounts(ctx, client.Clientset, &card, access)
+	return
+}
 
-	nodes, err := client.Clientset.CoreV1().Nodes().List(ctx, metav1.ListOptions{})
+func collectFleetCounts(ctx context.Context, cs kubernetes.Interface, card *models.FleetClusterCard, access AccessDecision) {
+	nodes, err := cs.CoreV1().Nodes().List(ctx, metav1.ListOptions{})
 	if err != nil {
+		card.Forbidden = apierrors.IsForbidden(err) || apierrors.IsUnauthorized(err)
 		card.Error = err.Error()
-		return card
+		return
 	}
-	nNodes := len(nodes.Items)
-	notReady := 0
+	nNodes, notReady := len(nodes.Items), 0
 	for i := range nodes.Items {
 		if nodeNotReady(&nodes.Items[i]) {
 			notReady++
 		}
 	}
-	card.Nodes = &nNodes
-	card.NotReadyNodes = &notReady
-	card.Reachable = true
-	// Prefer live probe over statusCache (which can linger as Unavailable/Initialization failed).
-	card.Status = "Available"
-	card.Error = ""
-
-	if nsList, nsErr := client.Clientset.CoreV1().Namespaces().List(ctx, metav1.ListOptions{}); nsErr == nil {
-		nNS := len(nsList.Items)
-		card.Namespaces = &nNS
-	}
-
-	pods, err := client.Clientset.CoreV1().Pods("").List(ctx, metav1.ListOptions{})
-	if err != nil {
-		card.Error = err.Error()
-		return card
-	}
-	nPods := len(pods.Items)
-	unhealthy := 0
-	for i := range pods.Items {
-		if podUnhealthy(&pods.Items[i]) {
-			unhealthy++
+	card.Nodes, card.NotReadyNodes = &nNodes, &notReady
+	card.Reachable, card.Status = true, "Available"
+	if nsList, err := cs.CoreV1().Namespaces().List(ctx, metav1.ListOptions{}); err == nil {
+		n := 0
+		for _, ns := range nsList.Items {
+			if access.AllowsNamespace(card.ID, ns.Name) {
+				n++
+			}
 		}
+		card.Namespaces = &n
+	} else {
+		card.Partial = true
 	}
-	card.Pods = &nPods
-	card.UnhealthyPods = &unhealthy
 
-	events, err := client.Clientset.CoreV1().Events("").List(ctx, metav1.ListOptions{
-		FieldSelector: "type=Warning",
-		Limit:         200,
-	})
-	if err == nil {
-		nWarn := len(events.Items)
-		if events.RemainingItemCount != nil {
-			nWarn += int(*events.RemainingItemCount)
+	nPods, unhealthy := 0, 0
+	opts := metav1.ListOptions{Limit: 500}
+	for range 4 {
+		pods, err := cs.CoreV1().Pods("").List(ctx, opts)
+		if err != nil {
+			card.Partial = true
+			break
+		}
+		for i := range pods.Items {
+			pod := &pods.Items[i]
+			if !access.AllowsNamespace(card.ID, pod.Namespace) {
+				continue
+			}
+			nPods++
+			if podUnhealthy(pod) {
+				unhealthy++
+			}
+		}
+		card.Pods, card.UnhealthyPods = &nPods, &unhealthy
+		card.PodsTruncated = pods.Continue != ""
+		if !card.PodsTruncated {
+			break
+		}
+		opts.Continue = pods.Continue
+	}
+	nWarn := 0
+	opts = metav1.ListOptions{FieldSelector: "type=Warning", Limit: 250}
+	for range 2 {
+		events, err := cs.CoreV1().Events("").List(ctx, opts)
+		if err != nil {
+			card.Partial = true
+			break
+		}
+		for _, event := range events.Items {
+			if event.Type == corev1.EventTypeWarning && access.AllowsNamespace(card.ID, event.Namespace) {
+				nWarn++
+			}
 		}
 		card.WarningEvents = &nWarn
+		card.EventsTruncated = events.Continue != ""
+		if !card.EventsTruncated {
+			break
+		}
+		opts.Continue = events.Continue
 	}
-	return card
 }
 
 func nodeNotReady(n *corev1.Node) bool {
@@ -223,21 +258,22 @@ func (s *ClusterService) GetClusterByID(id string) (*models.ClusterResponse, err
 }
 
 // CreateCluster handles the logic for creating a new cluster.
-func (s *ClusterService) CreateCluster(req models.CreateClusterRequest) error {
+// The returned id is the store id assigned on the saved cluster.
+func (s *ClusterService) CreateCluster(req models.CreateClusterRequest) (string, error) {
 	if k8s.IsShowcase() {
-		return fmt.Errorf("showcase mode: importing real clusters is disabled")
+		return "", fmt.Errorf("showcase mode: importing real clusters is disabled")
 	}
 	kubeconfigBytes, err := resolveCreateClusterKubeconfig(req)
 	if err != nil {
-		return err
+		return "", err
 	}
 	config, err := clientcmd.RESTConfigFromKubeConfig(kubeconfigBytes)
 	if err != nil {
-		return fmt.Errorf("invalid kubeconfig: %w", err)
+		return "", fmt.Errorf("invalid kubeconfig: %w", err)
 	}
 
 	if err := s.testConnection(config); err != nil {
-		return fmt.Errorf("failed to connect to cluster: %w", err)
+		return "", fmt.Errorf("failed to connect to cluster: %w", err)
 	}
 	cluster := &store.Cluster{
 		Name:           req.Name,
@@ -247,7 +283,10 @@ func (s *ClusterService) CreateCluster(req models.CreateClusterRequest) error {
 		Environment:    req.Environment,
 		Region:         req.Region,
 	}
-	return s.k8sManager.AddDBCluster(cluster)
+	if err := s.k8sManager.AddDBCluster(cluster); err != nil {
+		return "", err
+	}
+	return cluster.ID, nil
 }
 
 // UpdateCluster updates cluster information.
@@ -268,7 +307,13 @@ func (s *ClusterService) DeleteClusterByID(id string) error {
 
 // SetActiveCluster handles the logic for switching the active cluster.
 func (s *ClusterService) SetActiveCluster(id string) error {
-	return s.k8sManager.SetActiveClusterByID(id)
+	if err := s.k8sManager.SetActiveClusterByID(id); err != nil {
+		return err
+	}
+	if s.coordinator != nil {
+		return s.coordinator.SetActiveCluster(context.Background(), id)
+	}
+	return nil
 }
 
 // GetActiveClusterID gets the current active cluster ID
@@ -471,7 +516,7 @@ func (s *ClusterService) ImportLocalClusters(req models.ImportLocalClustersReque
 			continue
 		}
 		b64 := base64.StdEncoding.EncodeToString(raw)
-		if err := s.CreateCluster(models.CreateClusterRequest{
+		if _, err := s.CreateCluster(models.CreateClusterRequest{
 			Name:           ctxName,
 			KubeconfigData: b64,
 			Provider:       "kubernetes",

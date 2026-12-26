@@ -63,7 +63,7 @@ func (h *NodeMetricsHandler) GetAllNodesMetrics(c *gin.Context) {
 	}
 
 	// 2. Call service layer to get all nodes metrics
-	metrics, err := h.service.GetAllNodesMetrics(k8sClient.Config)
+	metrics, err := h.service.AllNodeMetrics(c.Request.Context(), k8sClient.Config)
 	if err != nil {
 		// Soft-fail so Overview/Monitoring still render (same idea as pod metrics).
 		utils.ApiSuccess(c, gin.H{

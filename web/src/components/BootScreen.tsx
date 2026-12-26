@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from 'react'
+import { markBootDone } from '@/lib/bootSession'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { APP_VERSION, formatAppVersion } from '@/lib/version'
 
@@ -13,41 +14,9 @@ const STEPS = [
   'system online',
 ]
 
-const BOOT_SESSION_KEY = 'cilikube_boot_done'
-
 function ts(i: number): string {
   const v = (i * 0.37 + (i % 3) * 0.08 + 0.12).toFixed(2)
   return v.padStart(5, ' ')
-}
-
-export function shouldShowBootScreen(): boolean {
-  if (typeof window === 'undefined') return false
-  if (sessionStorage.getItem(BOOT_SESSION_KEY)) return false
-  if (window.location.pathname.startsWith('/login/oauth/callback')) return false
-  // Opt-out: ?boot=0 or localStorage cilikube_boot=0
-  try {
-    const params = new URLSearchParams(window.location.search)
-    if (params.get('boot') === '0' || localStorage.getItem('cilikube_boot') === '0') {
-      sessionStorage.setItem(BOOT_SESSION_KEY, '1')
-      return false
-    }
-  } catch {
-    /* ignore */
-  }
-  try {
-    if (localStorage.getItem('cilikube_token')) return false
-  } catch {
-    /* ignore */
-  }
-  return true
-}
-
-export function markBootDone() {
-  try {
-    sessionStorage.setItem(BOOT_SESSION_KEY, '1')
-  } catch {
-    /* ignore */
-  }
 }
 
 export function BootScreen({ onDone }: { onDone: () => void }) {
@@ -56,13 +25,13 @@ export function BootScreen({ onDone }: { onDone: () => void }) {
   const [exiting, setExiting] = useState(false)
   const doneRef = useRef(false)
 
-  const finish = () => {
+  const finish = useCallback(() => {
     if (doneRef.current) return
     doneRef.current = true
     markBootDone()
     setExiting(true)
     window.setTimeout(onDone, 560)
-  }
+  }, [onDone])
 
   useEffect(() => {
     if (count < STEPS.length) {
@@ -71,8 +40,7 @@ export function BootScreen({ onDone }: { onDone: () => void }) {
     }
     const t = window.setTimeout(finish, 600)
     return () => window.clearTimeout(t)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [count])
+  }, [count, finish])
 
   useEffect(() => {
     const skip = () => finish()
@@ -82,8 +50,7 @@ export function BootScreen({ onDone }: { onDone: () => void }) {
       window.removeEventListener('keydown', skip)
       window.removeEventListener('pointerdown', skip)
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
+  }, [finish])
 
   const progress = Math.round((count / STEPS.length) * 100)
   const ready = count >= STEPS.length

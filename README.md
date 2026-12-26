@@ -1,11 +1,11 @@
 <div align="center">
-  <img alt="CiliKube Logo" width="200" height="200" src="docs/logo.png">
+  <img alt="CiliKube Logo" width="120" height="120" src="docs/logo.png">
   <h1>CiliKube</h1>
   <span>English | <a href="./README.zh-CN.md">中文</a></span>
 </div>
 
 <div align="center">
-  <img src="https://img.shields.io/badge/Release-v1.7.0-green?style=flat-square" alt="Release v1.7.0">
+  <img src="https://img.shields.io/badge/Source-v1.8.0-blue?style=flat-square" alt="Source v1.8.0">
   <img src="https://img.shields.io/badge/Frontend-React%2019-61DAFB?style=flat-square&logo=react" alt="React 19">
   <img src="https://img.shields.io/badge/Frontend-TypeScript%207-blue?style=flat-square&logo=typescript" alt="TypeScript 7">
   <img src="https://img.shields.io/badge/Frontend-Vite%208-blue?style=flat-square&logo=vite" alt="Vite 8">
@@ -18,40 +18,194 @@
   <img src="https://img.shields.io/github/forks/ciliverse/cilikube?style=social" alt="GitHub Forks">
 </div>
 
-## 🌟 Project Support
+CiliKube is an open-source Kubernetes console for teams managing multiple clusters. Follow an alert to a Pod, inspect logs and events with the read-only AI investigator, then review and confirm changes in the console.
 
-We appreciate your interest in CiliKube. If you find this project valuable for your Kubernetes management needs, please consider starring the repository ⭐. Community support drives continuous development and improvement.
+[Try the simulated fleet](https://cilikube.cillian.website) · [Server v1.8.0](https://github.com/ciliverse/cilikube/releases/tag/v1.8.0) · [Desktop](https://github.com/ciliverse/cilikube/releases/tag/v1.8.0-desktop.1) · [Deployment](deployments/README.md) · [API guide](api/v1/README.md)
 
-Stay updated with the latest releases and technical insights by following our WeChat Official Account **希里安**.
+![CiliKube 1.8.0 showing the health of three simulated clusters](docs/v1.8.0/en-fleet.png)
 
-## 🤝 Contributors
+## Get CiliKube 1.8.0
 
-<a href="https://github.com/ciliverse/cilikube/graphs/contributors">
-  <img src="https://contrib.rocks/image?repo=ciliverse/cilikube" />
-</a>
+| Distribution | Download |
+| --- | --- |
+| Linux server with console | [amd64](https://github.com/ciliverse/cilikube/releases/download/v1.8.0/CiliKube-1.8.0-linux-amd64.tar.gz) · [arm64](https://github.com/ciliverse/cilikube/releases/download/v1.8.0/CiliKube-1.8.0-linux-arm64.tar.gz) · [Setup](deployments/linux/README.md) |
+| Offline Docker images | [amd64](https://github.com/ciliverse/cilikube/releases/download/v1.8.0/CiliKube-1.8.0-images-linux-amd64.tar.gz) · [arm64](https://github.com/ciliverse/cilikube/releases/download/v1.8.0/CiliKube-1.8.0-images-linux-arm64.tar.gz) · [compose.yaml](https://github.com/ciliverse/cilikube/releases/download/v1.8.0/compose.yaml) |
+| Kubernetes | [Helm Chart 1.8.0](https://github.com/ciliverse/cilikube/releases/download/v1.8.0/cilikube-1.8.0.tgz) · [Manifests](deployments/kubernetes/README.md) |
+| Windows x64 | [Setup](https://github.com/ciliverse/cilikube/releases/download/v1.8.0-desktop.1/CiliKube-1.8.0-win-x64-setup.exe) · [Portable](https://github.com/ciliverse/cilikube/releases/download/v1.8.0-desktop.1/CiliKube-1.8.0-win-x64-portable.exe) |
+| macOS | [Apple Silicon DMG](https://github.com/ciliverse/cilikube/releases/download/v1.8.0-desktop.1/CiliKube-1.8.0-mac-arm64.dmg) · [Intel DMG](https://github.com/ciliverse/cilikube/releases/download/v1.8.0-desktop.1/CiliKube-1.8.0-mac-x64.dmg) |
+| Linux x64 | [AppImage](https://github.com/ciliverse/cilikube/releases/download/v1.8.0-desktop.1/CiliKube-1.8.0-linux-x86_64.AppImage) |
+| SHA-256 | [Server, images and chart](https://github.com/ciliverse/cilikube/releases/download/v1.8.0/SHA256SUMS) · [Desktop](https://github.com/ciliverse/cilikube/releases/download/v1.8.0-desktop.1/SHA256SUMS) |
 
-We extend our gratitude to all contributors who have helped improve CiliKube through code contributions, bug reports, and feature suggestions.
+Verify the matching checksums before installing. Desktop packages are unsigned. On a new private installation sign in with `admin` / `12345678` and change the password immediately. The public Showcase uses separate demo accounts and simulated data.
 
-## 🏢 Sponsorship
+**Upgrading from 1.7** · Back up the database, uploads, configuration and keys before first start. Keep the original encryption key and deploy matching web and server versions. SQLite supports one instance. Review the [PostgreSQL requirements](deployments/helm/README.md#high-availability) before scaling.
 
-This project's CDN acceleration and security protection services are generously sponsored by Tencent EdgeOne.
+## Run with Docker Compose
 
-<a href="https://edgeone.ai/zh?from=github">
-  <img src="https://edgeone.ai/media/34fe3a45-492d-4ea4-ae5d-ea1087ca7b4b.png" alt="EdgeOne" width="350" height="50">
-</a>
+Download [compose.yaml](https://github.com/ciliverse/cilikube/releases/download/v1.8.0/compose.yaml) into a fresh directory. The console listens on <http://127.0.0.1:8088> and proxies requests to the backend. Only generate keys for a **new** installation.
 
-## 📖 Overview
+```bash
+umask 077
+if [ ! -e .env ]; then
+  printf 'JWT_SECRET=%s\nENCRYPTION_KEY=%s\n' "$(openssl rand -hex 32)" "$(openssl rand -hex 16)" > .env
+fi
+docker compose -f compose.yaml up -d --wait
+curl -fsS http://127.0.0.1:8088/api/v1/system/version
+```
 
-CiliKube is an open-source Kubernetes multi-cluster management platform built with React, TypeScript, Go, and Gin.  
-**From v1.0, login lands on the AI workspace first; the resource console is still there — just no longer the only door.**
+The images below support Linux amd64 and arm64. For an offline installation, [load the matching archive](deployments/docker/README.md) and use `--pull never`. The volume probe is only for dedicated recovery samples.
 
-In one line:
+```text
+ghcr.io/ciliverse/cilikube:v1.8.0
+ghcr.io/ciliverse/cilikube-web:v1.8.0
+ghcr.io/ciliverse/cilikube:volume-check-v1.8.0
+```
 
-**AI is the navigator / read-only investigator; the console remains the source of truth.**
+## Install with Helm
 
-Ask “how is it now / what’s broken,” follow resource clues into detail, logs, or a terminal — AI stays read-only by default and does not mutate the cluster for you.
+Follow the [Helm guide](deployments/helm/README.md#quick-start) to prepare `~/.cilikube-values.yaml` with private keys and review the Kubernetes permissions. Use a dedicated namespace and a writable storage class.
 
-### v1.7.0 (current)
+```bash
+helm repo add ciliverse https://charts.cillian.website
+helm repo update ciliverse
+helm upgrade --install cilikube ciliverse/cilikube --version 1.8.0 \
+  -n cilikube --create-namespace -f "$HOME/.cilikube-values.yaml" --wait
+kubectl -n cilikube port-forward svc/cilikube-frontend 8888:80
+```
+
+## Desktop
+
+The [desktop app](desktop/README.md) runs the console and a local Go server on loopback. Use **Connect cluster** to import a context from your kubeconfig. Back up the application data directory before upgrading. Windows SmartScreen and macOS Gatekeeper may warn about unsigned builds.
+
+## What’s new in v1.8.0
+
+- Use **Appearance & layout** in the account menu to style and reorder navigation. Pin pages directly from the sidebar.
+- Filter the fleet to clusters needing attention and retry individual cards. In the cluster overview, customize the dashboard layout and refresh interval and inspect six component and API checks.
+- Open **Alert center** for cluster warnings, platform alerts and Alertmanager. Database mode retains acknowledgements, silences, recovery history and webhook retries. Read status and dashboard preferences are browser-local per account. [Integration guide in Chinese](docs/design/alert-center.zh-CN.md)
+- Press `Ctrl+K` or `⌘K` to open recent and pinned pages, then type to search menus and resources in the selected cluster. Recent pages store only menu paths for the current tab.
+- [Resource lists](api/v1/README.md#resource-pages-and-favorites) start at 100 items per page. Use `Alt+/` to filter, choose columns and star objects across pages. Going back from details restores the previous position for up to five minutes. Optional 30-second refresh runs only on the first regular page.
+- [Delete confirmation](api/v1/README.md#conditional-resource-deletion) pins the reviewed cluster, object UID and version. A concurrent edit or replacement requires a new review. The console never falls back to a name-only delete.
+- Use **Cross-cluster search** for Pods, Deployments, Services, StatefulSets and Nodes. Shared links include the filters. Results open the target cluster in a new tab.
+- Open **About CiliKube** to compare web and server versions, inspect build metadata and identify mismatched deployments.
+- Each tab keeps its own cluster. YAML conflicts preserve drafts. You can preview objects before a restore, and snapshots exclude Secrets by default.
+- [Targeted investigations](api/v1/README.md#workload-investigations) bind the target cluster and object UID. Review retained Deployment templates before previewing a rollback. Ordinary chat may share history and tool output with the configured provider.
+- Check upgrade risks, Argo CD drift, service endpoints, seven-day usage and optional OpenCost allocations in [read-only reports](api/v1/README.md#read-only-reports).
+- In **Security & compliance**, filter Trivy and Kyverno findings by workload, severity and exception expiry. Open **Log history** from an alert or Pod to search retained Loki streams and follow a configured trace link.
+- From a PVC, inspect its [storage binding and volume snapshots](api/v1/README.md#storage-diagnostics-and-snapshots). The optional creation flow requires a server dry run and explicit confirmation. Administrators can check [audit retention and delivery](api/v1/README.md#audit-retention-and-delivery). Automatic pruning and HTTPS delivery default to off. See [Helm configuration](deployments/helm/README.md#compliance-logs-storage-and-audit).
+- Preview workload batches and trace the outcome by batch ID in the [audit history](api/v1/README.md#audit-history). Manage authenticator codes and passkeys in your profile.
+- Manage [team membership, namespace budgets and OIDC group access](api/v1/README.md#projects-and-operations). Review local plugin compatibility and permissions. Rehearse upgrades with simulated batches and check health before approving each group.
+- Inspect [Velero and CSI evidence](api/v1/README.md#volume-recovery-drills), restore a dedicated sample volume in isolation and export its drill report. [PostgreSQL replicas](deployments/helm/README.md#high-availability) share confirmations and coordinate jobs. SQLite remains single-instance.
+- Run [the isolated integration tests](tests/integration/README.md) against two disposable Kubernetes API servers and the production console.
+
+## Console preview
+
+![Cluster overview and component checks](docs/v1.8.0/en-overview.png)
+
+<details>
+<summary>Pod list, alert center and AI workspace</summary>
+
+![Pod resources and metrics](docs/v1.8.0/en-pods.png)
+
+![Alert center](docs/v1.8.0/en-alerts.png)
+
+![Read-only AI workspace](docs/v1.8.0/en-ai.png)
+
+</details>
+
+## 🚀 Technology Stack
+
+**System Requirements**:
+- Node.js 24.x, pnpm 10.33.0
+- Go >= 1.26.0 with CGO and a C compiler
+- Kubernetes / kubectl 1.36.2 (tested API version)
+- Kubernetes / kubectl 1.36.2 (client-go aligned)
+
+**Frontend Architecture**:
+- **Core**: `React 19` `TypeScript 7` `Vite 8` `Tailwind CSS 4`
+- **Data / Routing**: `TanStack Query` `React Router`
+- **Motion / Charts**: `Framer Motion` `Recharts`
+- **HTTP Client**: `Axios`
+- The previous Vue UI remains in [cilikube-web](https://github.com/ciliverse/cilikube-web)
+
+**Backend Architecture**:
+- **Framework**: `Go` `Gin`
+- **Kubernetes Integration**: `client-go`
+- **Authentication**: `JWT`
+- **Real-time Communication**: `Gorilla WebSocket`
+- **Configuration**: `Viper`
+- **Logging**: `Zap Logger`
+- **AI**: mock / OpenAI-compatible SSE (read-only tool calls)
+
+## ✨ Current Features
+
+- **AI workspace**: home after login, SSE chat, read-only tools, Skills (`/` + custom), Investigate-with-AI, session history, jump into console
+- **Marketplace**: Helm chart catalog with search and repository management, chart README / default values, install and upgrade, installed releases with rollback and uninstall
+- **Fleet overview**: multi-cluster health cards, env tags, per-card / fleet AI inspect
+- **Auth & RBAC**: JWT login, optional GitHub OAuth, Casbin roles; user / role / settings admin; security audit log
+- **Navigation**: per-role sidebar visibility for admins, per-user reordering and hiding, context bar scoped to the route
+- **Multi-cluster**: import and switch clusters, local kubeconfig context import
+- **Overview & search**: global resource search, Events stream
+- **Cluster resources**:
+  - Nodes (cordon / uncordon / drain, taints and labels) / Namespaces / CRDs
+  - Workloads: Pods (logs / web terminal), Deployments, StatefulSets, DaemonSets, ReplicaSets, ReplicationControllers, PodTemplates, Jobs, CronJobs, HPA, PDB
+  - Network: Services, Endpoints, EndpointSlices, Ingress, IngressClasses, ServiceCIDRs, GatewayClasses, Gateways, HTTPRoutes, NetworkPolicies
+  - Config: ConfigMaps, Secrets, ServiceAccounts, ResourceQuotas, LimitRanges, Mutating / ValidatingWebhooks
+  - Storage: PV / PVC / StorageClass, VolumeAttachments, CSIDrivers, CSINodes
+  - Scheduling: PriorityClasses, RuntimeClasses, Leases
+  - Access: Roles, RoleBindings, ClusterRoles, ClusterRoleBindings
+- **Observe & ops**: Monitoring (Prometheus), Topology, Timeline, Audit, API Proxy, resource YAML view / edit
+- **Themes / Chinese UI**
+
+## 💻 Local Development
+
+### Environment Preparation
+1. Install [Node.js](https://nodejs.org/) (24.x) and [pnpm](https://pnpm.io/) (10.33.0)
+2. Install [Go](https://go.dev/) (>=1.26)
+3. Have a Kubernetes cluster and configure the kubeconfig file (defaults to reading `~/.kube/config`)
+
+### Running the Frontend
+```bash
+# Navigate to the frontend directory (monorepo path: web/)
+cd web
+# Install dependencies
+pnpm install --frozen-lockfile
+# Start the development server
+pnpm dev
+```
+
+Visit http://localhost:8888 to see the frontend interface.
+
+### Running the Backend
+```bash
+# From the repository root
+# Run the backend service (listens on port 8080 by default)
+# Configuration files are modified in configs/config.yaml
+go run cmd/server/main.go
+```
+
+### Building the Project
+```bash
+# Build frontend production package (output to web/dist)
+cd web
+pnpm build
+
+# Build backend executable
+cd ..
+go build -o bin/cilikube cmd/server/main.go
+```
+
+### Integration tests
+
+Follow the [isolated test setup](tests/integration/README.md) to run `make test-integration` with two temporary Kubernetes API servers and Chromium. No existing cluster is required.
+
+### Version maintenance
+
+Edit `VERSION` at the repository root, run `make sync-version` to update the web, desktop, manifests and chart, then run `make check-version`. The Go binary embeds the version. Set `CILIKUBE_VERSION` to override it at runtime.
+
+<details>
+<summary>Earlier releases, v1.0–v1.7</summary>
+
+### v1.7.0
 
 - **Health scan**: the investigator calls `scan_health` first — waiting reasons (CrashLoop, ImagePull, missing config), Pending and Failed pods, deployments with unavailable replicas, NotReady or pressured nodes, and recent Warning events. Pod lists and the detail page show a one-line cause next to those reasons.
 - **Metrics in the conversation**: `get_metrics` reads metrics-server for a pod or a node. `query_prometheus` runs one instant PromQL query when Prometheus is configured; the public exhibit answers with its simulated series.
@@ -108,246 +262,29 @@ Highlights vs earlier releases:
 - **Desktop apps**: Windows / macOS / Linux with embedded backend reading local kubeconfig
 - **Themes**: tron / paper / matrix / amber / nord / sakura / midnight-violet / solarized
 
-<div align="center">
-  <img src="docs/v1.5.0/02-marketplace.png" alt="Marketplace" width="100%">
-  <p><strong>Marketplace · Helm chart catalog behind the AI / Console / Marketplace switcher</strong></p>
-</div>
-
-<div align="center">
-  <img src="docs/v1.5.0/01-ai-landing.png" alt="AI landing" width="100%">
-  <p><strong>AI landing · Skills · Ask first then change</strong></p>
-</div>
-
-<div align="center">
-  <img src="docs/v1.5.0/06-topology.png" alt="Topology Traffic" width="100%">
-  <p><strong>Topology · Traffic mode with RPS flow (Service → Workload → Pod)</strong></p>
-</div>
-
-<div align="center">
-  <img src="docs/v1.5.0/07-timeline.png" alt="Timeline" width="100%">
-  <p><strong>Timeline · status scatter + event stream</strong></p>
-</div>
-
-<div align="center">
-  <img src="docs/v1.5.0/04-fleet-overview.png" alt="Fleet overview" width="100%">
-  <p><strong>Fleet · multi-cluster health cards</strong></p>
-</div>
-
-<details>
-<summary>More screenshots (chart detail · nodes · pods · monitoring · sidebar · login · themes)</summary>
-
-<br>
-
-<div align="center">
-  <img src="docs/v1.5.0/03-chart-detail.png" alt="Chart detail" width="100%">
-  <p><strong>Chart detail · README and default values before installing</strong></p>
-</div>
-
-<div align="center">
-  <img src="docs/v1.5.0/05-nodes.png" alt="Nodes" width="100%">
-  <p><strong>Nodes · cordon / drain / taint from the list</strong></p>
-</div>
-
-<div align="center">
-  <img src="docs/v1.5.0/09-pods.png" alt="Pods list" width="100%">
-  <p><strong>Pods · CPU/MEM against requests and limits</strong></p>
-</div>
-
-<div align="center">
-  <img src="docs/v1.5.0/08-monitoring.png" alt="Monitoring" width="100%">
-  <p><strong>Monitoring · Showcase Prometheus series</strong></p>
-</div>
-
-<div align="center">
-  <img src="docs/v1.5.0/10-nav-customizer.png" alt="Customize sidebar" width="100%">
-  <p><strong>Customize sidebar · reorder or hide menus per user</strong></p>
-</div>
-
-<div align="center">
-  <img src="docs/v1.5.0/00-login.png" alt="Login" width="100%">
-  <p><strong>Login · Showcase one-click demo accounts</strong></p>
-</div>
-
-<div align="center">
-  <img src="docs/v1.5.0/11-themes-collage.png" alt="Ten themes" width="100%">
-  <p><strong>Ten themes</strong></p>
-</div>
-
 </details>
 
-## ✨ Key Differentiators
+## 🌟 Project Support
 
-1. **Triage first, deep dive second**: land on AI after login, with Console and Marketplace one click away in the top bar; resource pages and fleet cards can throw context back to the investigator
-2. **See the path, then the history**: Topology (Traffic) for Service → Workload → Pod flow; Timeline for status segments and event markers
-3. **Clear read-only boundary**: default agent is the cluster investigator; writes, approvals, and backups still go through the console and your existing process
-4. **Browser + desktop**: same UI; desktop reads local kubeconfig without standing up a web stack first
+We appreciate your interest in CiliKube. If you find this project valuable for your Kubernetes management needs, please consider starring the repository ⭐. Community support drives continuous development and improvement.
 
-## 🎯 Target Audience
+Stay updated with the latest releases and technical insights by following our WeChat Official Account **希里安**.
 
-- **Cloud-native / DevOps**: lightweight, customizable multi-cluster UI with ask-first workflows
-- **Frontend developers**: hands-on **React + TypeScript + Tailwind**
-- **Backend developers**: **Go + Gin** and **client-go** integration
-- **Learners**: understand Kubernetes resource models and troubleshooting paths by using them
+## 🤝 Contributors
 
-## 💡 Project Genesis
+<a href="https://github.com/ciliverse/cilikube/graphs/contributors">
+  <img src="https://contrib.rocks/image?repo=ciliverse/cilikube" />
+</a>
 
-CiliKube started as a full-stack learning project that grew into a product you can actually open.  
-v1.0 adds an entry that matches how people troubleshoot — ask first, then change.
+We extend our gratitude to all contributors who have helped improve CiliKube through code contributions, bug reports, and feature suggestions.
 
-## 🌐 Online Demo
+## 🏢 Sponsorship
 
-- Demo: https://cilikube.cillian.website  
-  (Public demo is a Showcase **fake fleet**; login can fill demo accounts in one click — not a production ops console)
+This project's CDN acceleration and security protection services are generously sponsored by Tencent EdgeOne.
 
-## 📚 Documentation
-
-- Demo / product site: [cilikube.cillian.website](https://cilikube.cillian.website)
-- Intro post: [CiliKube 1.0.0](https://www.cillian.website/en/post/20260730/)
-
-## 🚀 Technology Stack
-
-**System Requirements**:
-- Node.js >= 20.0.0 (developed and tested with v24.14.1)
-- Go >= 1.26.0 (developed and tested with v1.26.4)
-- PNPM >= 10.x
-- Kubernetes / kubectl 1.36.2 (client-go aligned)
-
-**Frontend Architecture**:
-- **Core**: `React 19` `TypeScript 7` `Vite 8` `Tailwind CSS 4`
-- **Data / Routing**: `TanStack Query` `React Router`
-- **Motion / Charts**: `Framer Motion` `Recharts`
-- **HTTP Client**: `Axios`
-- The previous Vue UI remains in [cilikube-web](https://github.com/ciliverse/cilikube-web)
-
-**Backend Architecture**:
-- **Framework**: `Go` `Gin`
-- **Kubernetes Integration**: `client-go`
-- **Authentication**: `JWT`
-- **Real-time Communication**: `Gorilla WebSocket`
-- **Configuration**: `Viper`
-- **Logging**: `Zap Logger`
-- **AI**: mock / OpenAI-compatible SSE (read-only tool calls)
-
-## ✨ Current Features
-
-- **AI workspace**: home after login, SSE chat, read-only tools, Skills (`/` + custom), Investigate-with-AI, session history, jump into console
-- **Marketplace**: Helm chart catalog with search and repository management, chart README / default values, install and upgrade, installed releases with rollback and uninstall
-- **Fleet overview**: multi-cluster health cards, env tags, per-card / fleet AI inspect
-- **Auth & RBAC**: JWT login, optional GitHub OAuth, Casbin roles; user / role / settings admin; security audit log
-- **Navigation**: per-role sidebar visibility for admins, per-user reordering and hiding, context bar scoped to the route
-- **Multi-cluster**: import and switch clusters, local kubeconfig context import
-- **Overview & search**: global resource search, Events stream
-- **Cluster resources**:
-  - Nodes (cordon / uncordon / drain, taints and labels) / Namespaces / CRDs
-  - Workloads: Pods (logs / web terminal), Deployments, StatefulSets, DaemonSets, ReplicaSets, ReplicationControllers, PodTemplates, Jobs, CronJobs, HPA, PDB
-  - Network: Services, Endpoints, EndpointSlices, Ingress, IngressClasses, ServiceCIDRs, GatewayClasses, Gateways, HTTPRoutes, NetworkPolicies
-  - Config: ConfigMaps, Secrets, ServiceAccounts, ResourceQuotas, LimitRanges, Mutating / ValidatingWebhooks
-  - Storage: PV / PVC / StorageClass, VolumeAttachments, CSIDrivers, CSINodes
-  - Scheduling: PriorityClasses, RuntimeClasses, Leases
-  - Access: Roles, RoleBindings, ClusterRoles, ClusterRoleBindings
-- **Observe & ops**: Monitoring (Prometheus), Topology, Timeline, Audit, API Proxy, resource YAML view / edit
-- **Themes / Chinese UI**
-
-## 🖥️ Desktop (Windows / macOS / Linux)
-
-Double-click app: Electron shell + embedded Go API, using your local kubeconfig (`~/.kube/config` or `%USERPROFILE%\.kube\config`).
-
-Latest: **[v1.0.0-desktop.1](https://github.com/ciliverse/cilikube/releases/tag/v1.0.0-desktop.1)**
-
-| Platform | Asset |
-| --- | --- |
-| Windows x64 | [setup](https://github.com/ciliverse/cilikube/releases/download/v1.0.0-desktop.1/CiliKube-1.0.0-win-x64-setup.exe) / [portable](https://github.com/ciliverse/cilikube/releases/download/v1.0.0-desktop.1/CiliKube-1.0.0-win-x64-portable.exe) |
-| macOS Apple Silicon | [DMG](https://github.com/ciliverse/cilikube/releases/download/v1.0.0-desktop.1/CiliKube-1.0.0-mac-arm64.dmg) |
-| Linux x64 | [AppImage](https://github.com/ciliverse/cilikube/releases/download/v1.0.0-desktop.1/CiliKube-1.0.0-linux-x86_64.AppImage) |
-
-- **First login**: `admin` / `12345678` (forced password change on first login)
-- **Notes**: builds are unsigned (Windows SmartScreen / macOS Gatekeeper may warn). Intel Mac DMG not yet published.
-- **Build**: push a desktop tag (CI builds all three platforms; SQLite needs CGO on each runner):
-
-```bash
-git tag v1.0.0-desktop.1
-git push origin v1.0.0-desktop.1
-```
-
-## 💻 Local Development
-
-### Environment Preparation
-1. Install [Node.js](https://nodejs.org/) (>=20) and [pnpm](https://pnpm.io/) (>=10)
-2. Install [Go](https://go.dev/) (>=1.26)
-3. Have a Kubernetes cluster and configure the kubeconfig file (defaults to reading `~/.kube/config`)
-
-### Running the Frontend
-```bash
-# Navigate to the frontend directory (monorepo path: web/)
-cd web
-# Install dependencies
-pnpm install
-# Start the development server
-pnpm dev
-```
-
-Visit http://localhost:8888 to see the frontend interface.
-
-### Running the Backend
-```bash
-# From the repository root
-# (Optional) Update Go dependencies
-go mod tidy
-# Run the backend service (listens on port 8080 by default)
-# Configuration files are modified in configs/config.yaml
-go run cmd/server/main.go
-```
-
-### Building the Project
-```bash
-# Build frontend production package (output to web/dist)
-cd web
-pnpm build
-
-# Build backend executable
-cd ..
-go build -o bin/cilikube cmd/server/main.go
-```
-
-## 🐳 Docker Deployment
-
-### Using Official Images
-```bash
-# Backend
-docker run -d --name cilikube -p 8080:8080 -v ~/.kube:/root/.kube:ro ghcr.io/ciliverse/cilikube:v1.7.0
-
-# Frontend
-docker run -d --name cilikube-web -p 80:80 ghcr.io/ciliverse/cilikube-web:v1.7.0
-```
-
-### Using Docker Compose
-```bash
-docker-compose up -d
-```
-
-Visit http://localhost to access the interface.
-
-## ☸️ Kubernetes Deployment (Helm)
-
-### Environment Preparation
-- Install Helm (>=3.0)
-- Have a Kubernetes cluster and configure the kubeconfig file
-- Install kubectl (>=1.36.2)
-
-### Deployment Steps
-```bash
-# Add Helm repository
-helm repo add ciliverse https://charts.cillian.website
-
-# Update Helm repository
-helm repo update
-
-# Install CiliKube
-helm install cilikube ciliverse/cilikube -n cilikube --create-namespace
-
-# Check service status
-kubectl get svc cilikube -n cilikube
-```
+<a href="https://edgeone.ai/zh?from=github">
+  <img src="https://edgeone.ai/media/34fe3a45-492d-4ea4-ae5d-ea1087ca7b4b.png" alt="EdgeOne" width="350" height="50">
+</a>
 
 ## 🎨 Previous UI (Vue)
 

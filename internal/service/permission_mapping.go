@@ -86,10 +86,15 @@ var logicalPermissionMap = map[string][]casbinPolicy{
 		{Object: "/api/v1/clusterroles/*", Action: "*"},
 		{Object: "/api/v1/clusterrolebindings/*", Action: "*"},
 	},
-	"admin:users":  {{Object: "/api/v1/users/*", Action: "*"}, {Object: "/api/v1/admin/users/*", Action: "*"}},
-	"admin:roles":  {{Object: "/api/v1/roles/*", Action: "*"}, {Object: "/api/v1/admin/roles/*", Action: "*"}, {Object: "/api/v1/admin/permissions/*", Action: "*"}},
-	"admin:system": {{Object: "/api/v1/settings/*", Action: "*"}},
-	"admin:audit":  {{Object: "/api/v1/audit/*", Action: "GET"}},
+	"admin:users":           {{Object: "/api/v1/users/*", Action: "*"}, {Object: "/api/v1/admin/users/*", Action: "*"}},
+	"admin:roles":           {{Object: "/api/v1/roles/*", Action: "*"}, {Object: "/api/v1/admin/roles/*", Action: "*"}, {Object: "/api/v1/admin/permissions/*", Action: "*"}},
+	"admin:system":          {{Object: "/api/v1/settings/*", Action: "*"}},
+	"admin:audit":           {{Object: "/api/v1/audit/*", Action: "GET"}},
+	"read:compliance":       {{Object: "/api/v1/compliance/reports", Action: "GET"}},
+	"read:loghistory":       {{Object: "/api/v1/logs/history", Action: "POST"}},
+	"read:volumerecovery":   {{Object: "/api/v1/storage/recovery/:namespace", Action: "GET"}},
+	"read:claimdiagnosis":   {{Object: "/api/v1/storage/claims/:namespace/:name", Action: "GET"}},
+	"write:volumesnapshots": {{Object: "/api/v1/storage/claims/:namespace/:name/snapshots", Action: "POST"}},
 	"read:topology": {
 		{Object: "/api/v1/topology", Action: "GET"},
 		{Object: "/api/v1/topology/*", Action: "GET"},
@@ -119,7 +124,7 @@ func KnownLogicalPermissions() []string {
 		"read:storageclasses", "write:storageclasses",
 		"read:rbac", "write:rbac",
 		"admin:users", "admin:roles", "admin:system", "admin:audit",
-		"read:topology", "read:timeline",
+		"read:topology", "read:timeline", "read:compliance", "read:loghistory", "read:claimdiagnosis", "write:volumesnapshots", "read:volumerecovery",
 		"read:environments", "write:environments", "read:applications",
 	}
 	return order

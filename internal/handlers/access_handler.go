@@ -19,8 +19,8 @@ func NewAccessHandler(svc *service.AccessService) *AccessHandler {
 }
 
 func (h *AccessHandler) Me(c *gin.Context) {
-	uid, _ := service.UserIDFromContext(c)
-	utils.ApiSuccess(c, h.svc.Snapshot(uid, service.RoleFromContext(c)), "ok")
+	c.Header("Cache-Control", "no-store")
+	utils.ApiSuccess(c, h.svc.DecisionFromContext(c).Snapshot(), "ok")
 }
 
 func (h *AccessHandler) List(c *gin.Context) {

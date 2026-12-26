@@ -1,15 +1,15 @@
+import { HelmReleaseDialog } from '@/components/HelmReleaseDialog'
 import { useDeferredValue, useMemo, useState } from 'react'
 import { Link, useLocation } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
-import { RefreshCw, RotateCcw, Search, Trash2 } from 'lucide-react'
+import { RefreshCw, History, Search, Trash2 } from 'lucide-react'
 import {
   addHelmRepo,
   listHelmCharts,
   listHelmRepos,
   listHelmReleases,
   removeHelmRepo,
-  rollbackHelmRelease,
   uninstallHelmRelease,
   updateHelmRepos,
   type HelmChartSummary,
@@ -212,13 +212,14 @@ function InstalledTab({ canEdit }: { canEdit: boolean }) {
   const { clusterId } = useCluster()
   const { namespace } = useNamespace()
   const [uninstallTarget, setUninstallTarget] = useState<HelmRelease | null>(null)
-  const [rollbackTarget, setRollbackTarget] = useState<HelmRelease | null>(null)
+  const [detail, setDetail] = useState<HelmRelease | null>(null)
   const [err, setErr] = useState('')
 
   const scoped = namespace && namespace !== ALL_NAMESPACES ? namespace : undefined
   const listQ = useQuery({
     queryKey: ['helm-releases', clusterId, namespace],
     queryFn: () => listHelmReleases(scoped),
+    refetchInterval: 20000,
   })
 
   const releases = listQ.data || []
@@ -234,17 +235,7 @@ function InstalledTab({ canEdit }: { canEdit: boolean }) {
     onError: (e: Error) => setErr(e.message),
   })
 
-  const rollback = useMutation({
-    mutationFn: (r: HelmRelease) => rollbackHelmRelease(r.namespace, r.name),
-    onSuccess: async () => {
-      setRollbackTarget(null)
-      setErr('')
-      await listQ.refetch()
-    },
-    onError: (e: Error) => setErr(e.message),
-  })
-
-  const busy = uninstall.isPending || rollback.isPending
+  const busy = uninstall.isPending
 
   return (
     <div className="flex min-h-0 w-full flex-col gap-3">
@@ -270,7 +261,7 @@ function InstalledTab({ canEdit }: { canEdit: boolean }) {
             <tbody>
               {releases.map((r) => (
                 <tr key={`${r.namespace}/${r.name}`}>
-                  <td className="font-semibold text-cyan">{r.name}</td>
+                  <td><button className="font-semibold text-cyan hover:underline" onClick={() => setDetail(r)}>{r.name}</button></td>
                   <td>{r.namespace}</td>
                   <td className="font-mono text-xs">{r.chart || '-'}</td>
                   <td>
@@ -288,11 +279,11 @@ function InstalledTab({ canEdit }: { canEdit: boolean }) {
                           className="h-7 w-7 px-0"
                           type="button"
                           disabled={busy}
-                          title={t('marketplace.rollback')}
-                          aria-label={t('marketplace.rollback')}
-                          onClick={() => setRollbackTarget(r)}
+                          title={t('delivery.history')}
+                          aria-label={t('delivery.history')}
+                          onClick={() => setDetail(r)}
                         >
-                          <RotateCcw className="h-3.5 w-3.5" />
+                          <History className="h-3.5 w-3.5" />
                         </Button>
                         <Button
                           variant="danger"
@@ -343,25 +334,7 @@ function InstalledTab({ canEdit }: { canEdit: boolean }) {
         }}
       />
 
-      <ConfirmDialog
-        open={Boolean(rollbackTarget)}
-        title={t('marketplace.rollbackTitle')}
-        danger={false}
-        confirmLabel={t('marketplace.rollback')}
-        busy={busy}
-        description={
-          <span>
-            {t('marketplace.rollbackPrompt')}{' '}
-            <span className="font-semibold text-text">
-              {rollbackTarget?.namespace}/{rollbackTarget?.name}
-            </span>
-          </span>
-        }
-        onClose={() => setRollbackTarget(null)}
-        onConfirm={() => {
-          if (rollbackTarget) rollback.mutate(rollbackTarget)
-        }}
-      />
+      {detail && <HelmReleaseDialog release={detail} close={() => setDetail(null)} />}
     </div>
   )
 }
@@ -526,6 +499,8 @@ function ReposTab({ canEdit }: { canEdit: boolean }) {
 }
 
 export function MarketplacePage() {
+  const { clusterId } = useCluster()
+  const { namespace } = useNamespace()
   const { t } = useTranslation()
   const { canEdit, isViewerOnly } = useAuth()
   const { pathname } = useLocation()
@@ -544,7 +519,7 @@ export function MarketplacePage() {
         subtitle={t('marketplace.subtitle')}
       />
       {tab === 'discover' ? <DiscoverTab canEdit={mayEdit} /> : null}
-      {tab === 'installed' ? <InstalledTab canEdit={mayEdit} /> : null}
+      {tab === 'installed' ? <InstalledTab key={clusterId + '/' + namespace} canEdit={mayEdit} /> : null}
       {tab === 'repos' ? <ReposTab canEdit={mayEdit} /> : null}
     </div>
   )

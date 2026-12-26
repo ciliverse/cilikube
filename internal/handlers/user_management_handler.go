@@ -1,6 +1,8 @@
 package handlers
 
 import (
+	"errors"
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -9,6 +11,7 @@ import (
 
 	"github.com/ciliverse/cilikube/internal/models"
 	"github.com/ciliverse/cilikube/internal/service"
+	"github.com/ciliverse/cilikube/internal/store"
 	"github.com/ciliverse/cilikube/pkg/auth"
 	"github.com/ciliverse/cilikube/pkg/utils"
 )
@@ -57,73 +60,28 @@ func (h *UserManagementHandler) ListUsers(c *gin.Context) {
 		pageSize = 20
 	}
 
-	// Get users from auth service
-	users, total, err := h.authService.GetUserList(page, pageSize)
+	if page > math.MaxInt/pageSize || len(search) > 512 {
+		utils.ApiError(c, http.StatusBadRequest, "Invalid user directory query")
+		return
+	}
+	query := store.UserQuery{Offset: (page - 1) * pageSize, Limit: pageSize, Search: search}
+	switch status {
+	case "", "all":
+	case "active", "inactive":
+		active := status == "active"
+		query.Active = &active
+	default:
+		utils.ApiError(c, http.StatusBadRequest, "Invalid account status")
+		return
+	}
+	users, total, err := h.authService.UserDirectory(query)
 	if err != nil {
-		utils.ApiError(c, http.StatusInternalServerError, "Failed to get user list", err.Error())
+		utils.ApiError(c, http.StatusInternalServerError, "Failed to get user list")
 		return
 	}
 
-	// Apply search filter if provided
-	if search != "" {
-		filteredUsers := make([]models.UserResponse, 0)
-		searchLower := strings.ToLower(search)
-
-		for _, user := range users {
-			if strings.Contains(strings.ToLower(user.Username), searchLower) ||
-				strings.Contains(strings.ToLower(user.Email), searchLower) ||
-				strings.Contains(strings.ToLower(user.DisplayName), searchLower) {
-				filteredUsers = append(filteredUsers, user)
-			}
-		}
-		users = filteredUsers
-		total = int64(len(users))
-	}
-
-	// Apply status filter if provided
-	if status != "" && status != "all" {
-		filteredUsers := make([]models.UserResponse, 0)
-		isActive := status == "active"
-
-		for _, user := range users {
-			if user.IsActive == isActive {
-				filteredUsers = append(filteredUsers, user)
-			}
-		}
-		users = filteredUsers
-		total = int64(len(users))
-	}
-
-	// Enhance users with role information
-	enhancedUsers := make([]gin.H, len(users))
-	for i, user := range users {
-		roles, err := h.roleService.GetUserRoles(user.ID)
-		if err != nil {
-			utils.ApiError(c, http.StatusInternalServerError, "Failed to get user roles", err.Error())
-			return
-		}
-
-		roleNames := make([]string, len(roles))
-		for j, role := range roles {
-			roleNames[j] = role.Name
-		}
-
-		enhancedUsers[i] = gin.H{
-			"id":             user.ID,
-			"username":       user.Username,
-			"email":          user.Email,
-			"display_name":   user.DisplayName,
-			"avatar_url":     user.AvatarURL,
-			"is_active":      user.IsActive,
-			"email_verified": user.EmailVerified,
-			"last_login":     user.LastLogin,
-			"created_at":     user.CreatedAt,
-			"roles":          roleNames,
-		}
-	}
-
 	response := gin.H{
-		"data": enhancedUsers,
+		"data": users,
 		"pagination": gin.H{
 			"page":        page,
 			"page_size":   pageSize,
@@ -195,53 +153,27 @@ func (h *UserManagementHandler) CreateUser(c *gin.Context) {
 		return
 	}
 
+	safeRoles := parseRoleCSV(req.Roles)
+	if len(safeRoles) == 0 {
+		safeRoles = []string{"viewer"}
+	}
+
 	registerReq := models.RegisterRequest{
 		Username: req.Username,
 		Email:    req.Email,
 		Password: req.Password,
 	}
 
-	createdUser, err := h.authService.AdminCreateUser(&registerReq, req.DisplayName, auth.AuditClientIP(c), c.GetHeader("User-Agent"))
+	actor, _, _, _ := auth.GetCurrentUser(c)
+	createdUser, err := h.authService.AdminCreateUser(&registerReq, req.DisplayName, auth.AuditClientIP(c), c.GetHeader("User-Agent"), safeRoles, actor)
+	if errors.Is(err, service.ErrRoleSync) {
+		writeRoleChangeError(c, err)
+		return
+	}
 	if err != nil {
 		utils.ApiError(c, http.StatusBadRequest, "Failed to create user", err.Error())
 		return
 	}
-
-	// Optional non-admin roles from the request (viewer/editor only).
-	// Admin role is never granted to created users.
-	roleNames := parseRoleCSV(req.Roles)
-	safeRoles := make([]string, 0, len(roleNames))
-	for _, name := range roleNames {
-		if strings.EqualFold(name, "admin") {
-			continue
-		}
-		if name == "" {
-			continue
-		}
-		safeRoles = append(safeRoles, name)
-	}
-	if len(safeRoles) > 0 {
-		currentUserID, _, _, _ := auth.GetCurrentUser(c)
-		// Replace default viewer with requested safe roles
-		existing, _ := h.roleService.GetUserRoles(createdUser.ID)
-		for _, role := range existing {
-			_ = h.roleService.RemoveRoleFromUser(createdUser.ID, role.ID, currentUserID)
-		}
-		for _, roleName := range safeRoles {
-			role, rErr := h.roleService.GetRoleByName(roleName)
-			if rErr != nil {
-				utils.ApiError(c, http.StatusBadRequest, "Invalid role: "+roleName, rErr.Error())
-				return
-			}
-			if err := h.roleService.AssignRoleToUser(createdUser.ID, role.ID, currentUserID); err != nil {
-				utils.ApiError(c, http.StatusBadRequest, "Failed to assign role", err.Error())
-				return
-			}
-		}
-	} else {
-		safeRoles = []string{"viewer"}
-	}
-	_ = h.roleService.SyncPermissions(createdUser.ID)
 
 	response := models.CreateUserResponse{
 		Username: createdUser.Username,
@@ -251,6 +183,19 @@ func (h *UserManagementHandler) CreateUser(c *gin.Context) {
 	}
 
 	utils.ApiSuccess(c, response, "User created successfully")
+}
+
+// A failed post-commit policy refresh needs a different response from a
+// rejected edit. Never expose database errors or encourage a blind retry.
+func writeRoleChangeError(c *gin.Context, err error) {
+	switch {
+	case errors.Is(err, store.ErrRoleConflict):
+		utils.ApiError(c, http.StatusConflict, "Account changed, refresh before editing")
+	case errors.Is(err, service.ErrRoleSync):
+		utils.ApiError(c, http.StatusServiceUnavailable, "Account saved, verify permission synchronization")
+	default:
+		utils.ApiError(c, http.StatusBadRequest, "Failed to update user, verify the email and roles")
+	}
 }
 
 // UpdateUser updates user information (admin function)
@@ -277,79 +222,33 @@ func (h *UserManagementHandler) UpdateUser(c *gin.Context) {
 		return
 	}
 
-	protected := service.IsProtectedUsername(profile.Username)
-
-	// Update user profile (allowed even for protected accounts)
-	updateProfileReq := models.UpdateProfileRequest{
-		Email:       req.Email,
-		DisplayName: req.DisplayName,
-		AvatarURL:   req.AvatarURL,
+	if profile.AuthSource == "oidc" && len(req.Roles) > 0 {
+		utils.ApiError(c, http.StatusBadRequest, "OIDC roles are managed by group mappings")
+		return
 	}
-
-	_, err = h.authService.UpdateProfile(uid, &updateProfileReq)
-	if err != nil {
-		utils.ApiError(c, http.StatusBadRequest, "Failed to update user", err.Error())
+	if service.IsProtectedUsername(profile.Username) && (req.IsActive != nil || len(req.Roles) > 0) {
+		utils.ApiError(c, http.StatusBadRequest, "Cannot change status or roles of protected account")
 		return
 	}
 
-	// Update user status if provided — blocked for admin/guest
-	if req.IsActive != nil {
-		if protected {
-			utils.ApiError(c, http.StatusBadRequest, "Cannot change status of protected account")
-			return
+	if len(req.Roles) > 0 {
+		actor, _, _, _ := auth.GetCurrentUser(c)
+		err = h.roleService.UpdateUserWithRoles(uid, actor, &req)
+	} else {
+		avatar := profile.AvatarURL
+		if req.AvatarURL != nil {
+			avatar = *req.AvatarURL
 		}
-		err = h.authService.UpdateUserStatus(uid, *req.IsActive)
-		if err != nil {
-			utils.ApiError(c, http.StatusBadRequest, "Failed to update user status", err.Error())
-			return
+		_, err = h.authService.UpdateProfile(uid, &models.UpdateProfileRequest{
+			Email: req.Email, DisplayName: req.DisplayName, AvatarURL: avatar,
+		})
+		if err == nil && req.IsActive != nil {
+			err = h.authService.UpdateUserStatus(uid, *req.IsActive)
 		}
 	}
-
-	// Update user roles if provided — blocked for admin/guest; never grant admin to others
-	if len(req.Roles) > 0 {
-		if protected {
-			utils.ApiError(c, http.StatusBadRequest, "Cannot change roles of protected account")
-			return
-		}
-		for _, roleName := range req.Roles {
-			if err := service.ValidateRoleChange(profile.Username, roleName, true); err != nil {
-				utils.ApiError(c, http.StatusBadRequest, err.Error())
-				return
-			}
-		}
-
-		existingRoles, err := h.roleService.GetUserRoles(uid)
-		if err != nil {
-			utils.ApiError(c, http.StatusInternalServerError, "Failed to get existing roles", err.Error())
-			return
-		}
-
-		currentUserID := uint(0)
-		if v, exists := c.Get("user_id"); exists {
-			if id, ok := v.(uint); ok {
-				currentUserID = id
-			}
-		}
-
-		for _, role := range existingRoles {
-			if err := h.roleService.RemoveRoleFromUser(uid, role.ID, currentUserID); err != nil {
-				utils.ApiError(c, http.StatusBadRequest, "Failed to remove existing role", err.Error())
-				return
-			}
-		}
-
-		for _, roleName := range req.Roles {
-			role, err := h.roleService.GetRoleByName(roleName)
-			if err != nil {
-				utils.ApiError(c, http.StatusBadRequest, "Invalid role: "+roleName, err.Error())
-				return
-			}
-
-			if err := h.roleService.AssignRoleToUser(uid, role.ID, currentUserID); err != nil {
-				utils.ApiError(c, http.StatusBadRequest, "Failed to assign role", err.Error())
-				return
-			}
-		}
+	if err != nil {
+		writeRoleChangeError(c, err)
+		return
 	}
 
 	// Get updated user profile
@@ -394,7 +293,7 @@ func (h *UserManagementHandler) UpdateUserStatus(c *gin.Context) {
 	}
 
 	var req struct {
-		IsActive bool `json:"is_active"`
+		IsActive *bool `json:"is_active" binding:"required"`
 	}
 
 	if err := c.ShouldBindJSON(&req); err != nil {
@@ -402,7 +301,11 @@ func (h *UserManagementHandler) UpdateUserStatus(c *gin.Context) {
 		return
 	}
 
-	err = h.authService.UpdateUserStatus(uint(userID), req.IsActive)
+	err = h.authService.UpdateUserStatus(uint(userID), *req.IsActive)
+	if errors.Is(err, store.ErrRoleConflict) {
+		writeRoleChangeError(c, err)
+		return
+	}
 	if err != nil {
 		status := http.StatusInternalServerError
 		if strings.Contains(err.Error(), "cannot disable protected") || strings.Contains(err.Error(), "user not found") {
@@ -413,7 +316,7 @@ func (h *UserManagementHandler) UpdateUserStatus(c *gin.Context) {
 	}
 
 	status := "activated"
-	if !req.IsActive {
+	if !*req.IsActive {
 		status = "deactivated"
 	}
 

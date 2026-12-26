@@ -1,13 +1,16 @@
 import { apiDelete, apiGet, apiPost, apiPut } from '@/lib/api'
 
 export type AdminUser = {
+  auth_source?: string
   id: number
   username: string
   email?: string
+  avatar_url?: string
   display_name?: string
   is_active?: boolean
   roles?: string[]
   created_at?: string
+  updated_at?: string
   last_login?: string
 }
 
@@ -35,12 +38,11 @@ export type PermissionCategory = {
   permissions: PermissionItem[]
 }
 
-export async function listAdminUsers(page = 1, pageSize = 100) {
-  const data = await apiGet<{ data: AdminUser[]; pagination?: { total?: number } }>(
+export async function listAdminUsers(page: number, pageSize: number, search: string, status: string, signal?: AbortSignal) {
+  return apiGet<{ data: AdminUser[]; pagination: { total: number; total_pages: number } }>(
     '/api/v1/admin/users',
-    { page, page_size: pageSize },
+    { page, page_size: pageSize, search, status }, signal,
   )
-  return Array.isArray(data?.data) ? data.data : []
 }
 
 export async function createAdminUser(body: {
@@ -62,6 +64,8 @@ export async function updateAdminUser(
     avatar_url?: string
     is_active?: boolean
     roles?: string[]
+    expected_roles?: string[]
+    expected_updated_at?: string
   },
 ) {
   return apiPut(`/api/v1/admin/users/${id}`, body)

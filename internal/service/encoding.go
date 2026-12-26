@@ -3,7 +3,7 @@ package service
 import (
 	"bytes"
 	"io"
-	"io/ioutil"
+	"unicode/utf8"
 
 	"golang.org/x/text/encoding/simplifiedchinese"
 	"golang.org/x/text/transform"
@@ -32,9 +32,24 @@ func ConvertIfGBK(logStream io.ReadCloser) io.ReadCloser {
 	if n == 0 {
 		return logStream
 	}
-	if DetectGBK(peek[:n]) {
-		utf8Reader := GBKToUTF8Reader(io.MultiReader(bytes.NewReader(peek[:n]), logStream))
-		return ioutil.NopCloser(utf8Reader)
+	// A fixed-size read can end halfway through a UTF-8 rune.
+	var reader io.Reader = io.MultiReader(bytes.NewReader(peek[:n]), logStream)
+	sample := peek[:n]
+	for len(sample) > 0 {
+		if !utf8.FullRune(sample) {
+			break
+		}
+		_, size := utf8.DecodeRune(sample)
+		if size == 1 && sample[0] >= utf8.RuneSelf {
+			if DetectGBK(peek[:n]) {
+				reader = GBKToUTF8Reader(reader)
+			}
+			break
+		}
+		sample = sample[size:]
 	}
-	return ioutil.NopCloser(io.MultiReader(bytes.NewReader(peek[:n]), logStream))
+	return struct {
+		io.Reader
+		io.Closer
+	}{reader, logStream}
 }

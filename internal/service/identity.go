@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"sync"
 	"time"
 
 	idauth "github.com/ciliverse/cilikube/internal/auth"
@@ -15,82 +14,86 @@ import (
 	appauth "github.com/ciliverse/cilikube/pkg/auth"
 )
 
+// Login challenges are single
+// use. An enrollment secret is held only until proof or expiry and is bound
+// to the session that requested it.
 type mfaChallenge struct {
-	userID  uint
-	expires time.Time
+	UserID  uint
+	Updated time.Time
+	Secret  string
 }
 
-var mfaChallenges = struct {
-	sync.Mutex
-	items map[string]mfaChallenge
-}{items: map[string]mfaChallenge{}}
-
-func (s *AuthService) beginMFA(userID uint) (string, error) {
+func (s *AuthService) beginMFA(user *store.User) (string, error) {
 	buf := make([]byte, 32)
 	if _, err := rand.Read(buf); err != nil {
 		return "", err
 	}
 	token := hex.EncodeToString(buf)
-	mfaChallenges.Lock()
-	mfaChallenges.items[token] = mfaChallenge{userID: userID, expires: time.Now().Add(5 * time.Minute)}
-	mfaChallenges.Unlock()
-	return token, nil
-}
-
-func takeMFA(token string) (uint, error) {
-	mfaChallenges.Lock()
-	defer mfaChallenges.Unlock()
-	item, ok := mfaChallenges.items[token]
-	if !ok || time.Now().After(item.expires) {
-		delete(mfaChallenges.items, token)
-		return 0, errors.New("mfa challenge expired")
+	if err := s.mfa.put("login:"+token, mfaChallenge{UserID: user.ID, Updated: user.UpdatedAt}); err != nil {
+		return "", err
 	}
-	delete(mfaChallenges.items, token)
-	return item.userID, nil
+	return token, nil
 }
 
 // VerifyMFA completes a password login that is waiting on a TOTP code.
 func (s *AuthService) VerifyMFA(mfaToken, code, ipAddress, userAgent string) (*models.LoginResponse, error) {
-	userID, err := takeMFA(mfaToken)
-	if err != nil {
-		return nil, err
+	challenge, ok := s.mfa.consume("login:"+mfaToken, nil)
+	if !ok {
+		return nil, errors.New("mfa challenge expired")
 	}
-	user, err := s.store.GetUserByID(userID)
-	if err != nil || !user.TOTPEnabled || !idauth.ValidateTOTP(user.TOTPSecret, code, time.Now()) {
+	user, err := s.store.GetUserByID(challenge.UserID)
+	if err != nil || !user.IsActive || !user.TOTPEnabled || user.TOTPSecret == "" || !user.UpdatedAt.Equal(challenge.Updated) {
+		return nil, errors.New("mfa challenge expired")
+	}
+	if !idauth.ValidateTOTP(user.TOTPSecret, code, time.Now()) {
+		_ = s.auditService.LogAuthenticationEvent(EventTypeLoginFailed, &user.ID, user.Username, ipAddress, userAgent, false, map[string]any{"reason": "invalid_authenticator_code"})
 		return nil, errors.New("invalid authenticator code")
 	}
 	return s.finishLogin(user, ipAddress, userAgent, "totp")
 }
 
-// BeginTOTPSetup returns a secret that is not enabled until ConfirmTOTP.
-func (s *AuthService) BeginTOTPSetup(userID uint) (secret, url string, err error) {
+// BeginTOTPSetup never replaces an active factor. HA enrollment state is encrypted.
+func (s *AuthService) BeginTOTPSetup(userID uint, sessionID string) (secret, url string, err error) {
 	user, err := s.store.GetUserByID(userID)
-	if err != nil {
-		return "", "", errors.New("user not found")
+	if err != nil || !user.IsActive || user.AuthSource == "oidc" || sessionID == "" {
+		return "", "", errors.New("active session required")
+	}
+	if user.TOTPEnabled {
+		return "", "", errors.New("authenticator already enabled")
 	}
 	secret, err = idauth.GenerateTOTPSecret()
 	if err != nil {
 		return "", "", err
 	}
-	user.TOTPSecret = secret
-	user.TOTPEnabled = false
-	if err := s.store.UpdateUser(user); err != nil {
+	if err := s.mfa.put("setup:"+sessionID, mfaChallenge{UserID: user.ID, Updated: user.UpdatedAt, Secret: secret}); err != nil {
 		return "", "", err
 	}
 	return secret, idauth.TOTPAuthURL("CiliKube", user.Username, secret), nil
 }
 
 // ConfirmTOTP turns on MFA after the user proves they can generate a code.
-func (s *AuthService) ConfirmTOTP(userID uint, code string) error {
+func (s *AuthService) ConfirmTOTP(userID uint, sessionID, code string) error {
 	user, err := s.store.GetUserByID(userID)
-	if err != nil {
-		return errors.New("user not found")
+	if err != nil || !user.IsActive || user.TOTPEnabled || sessionID == "" {
+		return errors.New("authenticator setup unavailable")
 	}
-	if user.TOTPSecret == "" || !idauth.ValidateTOTP(user.TOTPSecret, code, time.Now()) {
+	invalidCode := false
+	challenge, ok := s.mfa.consume("setup:"+sessionID, func(c mfaChallenge) bool {
+		if c.UserID != userID || !user.UpdatedAt.Equal(c.Updated) {
+			return false
+		}
+		invalidCode = !idauth.ValidateTOTP(c.Secret, code, time.Now())
+		return invalidCode
+	})
+	if invalidCode {
 		return errors.New("invalid authenticator code")
 	}
+	if !ok || challenge.UserID != userID || !user.UpdatedAt.Equal(challenge.Updated) {
+		return errors.New("authenticator setup expired")
+	}
 	user.TOTPEnabled = true
-	return s.store.UpdateUser(user)
+	user.TOTPSecret = challenge.Secret
+	return s.store.UpdateTOTP(user)
 }
 
 // DisableTOTP turns MFA off when the current code matches.
@@ -99,48 +102,63 @@ func (s *AuthService) DisableTOTP(userID uint, code string) error {
 	if err != nil {
 		return errors.New("user not found")
 	}
-	if !user.TOTPEnabled || !idauth.ValidateTOTP(user.TOTPSecret, code, time.Now()) {
+	if !user.IsActive || !user.TOTPEnabled || user.TOTPSecret == "" || !idauth.ValidateTOTP(user.TOTPSecret, code, time.Now()) {
 		return errors.New("invalid authenticator code")
 	}
 	user.TOTPEnabled = false
 	user.TOTPSecret = ""
-	return s.store.UpdateUser(user)
+	return s.store.UpdateTOTP(user)
 }
 
 func (s *AuthService) finishLogin(storeUser *store.User, ipAddress, userAgent, method string) (*models.LoginResponse, error) {
-	if err := s.securityService.RecordSuccessfulLogin(storeUser.ID, ipAddress, userAgent); err != nil {
-		fmt.Printf("Failed to record successful login: %v\n", err)
+	return s.finishLoginUntil(storeUser, ipAddress, userAgent, method, time.Time{})
+}
+
+func (s *AuthService) finishLoginUntil(storeUser *store.User, ipAddress, userAgent, method string, deadline time.Time) (*models.LoginResponse, error) {
+	if storeUser.AuthSource == "oidc" && (method != "oidc" || !deadline.After(time.Now())) {
+		return nil, errors.New("sign in through the configured identity provider")
 	}
 	now := time.Now()
 	storeUser.LastLoginAt = &now
-	if err := s.store.UpdateUser(storeUser); err != nil {
-		fmt.Printf("Failed to update last login time: %v\n", err)
+	if err := s.store.UpdateLoginTime(storeUser.ID, now); err != nil {
+		return nil, errors.New("account unavailable")
 	}
 	if s.syncRoles != nil {
-		_ = s.syncRoles(storeUser.ID)
+		if err := s.syncRoles(storeUser.ID); err != nil {
+			return nil, errors.New("failed to load user permissions")
+		}
 	}
-	user := s.convertStoreUserToModelsUser(storeUser)
-	roles, err := s.store.GetUserRoles(storeUser.ID)
-	if err != nil {
-		return nil, fmt.Errorf("failed to get user roles: %w", err)
-	}
-	if len(roles) > 0 {
-		user.Role = primaryRoleName(roles)
-	} else {
-		user.Role = "viewer"
-	}
-	sessionID, err := s.securityService.CreateSession(storeUser.ID, ipAddress, userAgent)
+	sessionID, err := s.securityService.createSessionUntil(storeUser.ID, ipAddress, userAgent, deadline)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create session: %w", err)
 	}
-	token, expiresAt, err := appauth.GenerateToken(&user, sessionID)
+	// A simultaneous password change, factor reset, deletion or disable can
+	// complete between credential validation and the new session insert.
+	current, err := s.store.GetUserByID(storeUser.ID)
+	if err != nil || !current.IsActive || current.PasswordHash != storeUser.PasswordHash ||
+		current.MustChangePassword != storeUser.MustChangePassword ||
+		current.TOTPEnabled != storeUser.TOTPEnabled || current.TOTPSecret != storeUser.TOTPSecret {
+		_ = s.securityService.InvalidateSession(sessionID)
+		return nil, errors.New("account changed, sign in again")
+	}
+	// Read the role only after insertion. A concurrent change either revokes
+	// this session or commits first, in which case the JWT gets the new role.
+	user := s.convertStoreUserToModelsUser(current)
+	roles, err := s.store.GetUserRoles(current.ID)
+	if err != nil {
+		_ = s.securityService.InvalidateSession(sessionID)
+		return nil, fmt.Errorf("failed to get user roles: %w", err)
+	}
+	user.Role = primaryRoleName(roles)
+	token, expiresAt, err := appauth.GenerateTokenUntil(&user, sessionID, deadline)
 	if err != nil {
 		_ = s.securityService.InvalidateSession(sessionID)
 		return nil, fmt.Errorf("failed to generate token: %w", err)
 	}
+	// Count one login only after both session and token creation succeed.
 	loginDetails, _ := json.Marshal(map[string]interface{}{
 		"username": storeUser.Username, "ip": ipAddress, "user_agent": userAgent,
-		"session_id": sessionID, "method": method, "result": "success",
+		"method": method, "result": "success",
 	})
 	s.createAuditLog(&storeUser.ID, "login", "user", fmt.Sprintf("%d", storeUser.ID), ipAddress, userAgent, string(loginDetails))
 	return &models.LoginResponse{Token: token, ExpiresAt: expiresAt, User: user.ToResponse()}, nil

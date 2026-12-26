@@ -83,25 +83,58 @@ func StartNodeShell(ctx context.Context, client kubernetes.Interface, nodeName, 
 	}
 	waitCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
+	var lastReason string
 	err = wait.PollUntilContextTimeout(waitCtx, time.Second, 2*time.Minute, true, func(ctx context.Context) (bool, error) {
 		current, getErr := client.CoreV1().Pods(nodeShellNamespace).Get(ctx, created.Name, metav1.GetOptions{})
 		if getErr != nil {
 			return false, getErr
 		}
+		lastReason = podWaitReason(current)
 		switch current.Status.Phase {
 		case corev1.PodRunning:
-			return true, nil
+			if shellContainerReady(current) {
+				created = current
+				return true, nil
+			}
+			return false, nil
 		case corev1.PodFailed, corev1.PodSucceeded:
-			return false, fmt.Errorf("node shell pod %s is %s", current.Name, current.Status.Phase)
+			return false, fmt.Errorf("node shell pod %s is %s (%s)", current.Name, current.Status.Phase, lastReason)
 		default:
 			return false, nil
 		}
 	})
 	if err != nil {
 		_ = DeleteNodeShell(context.Background(), client, created.Name)
+		if lastReason != "" {
+			return nil, fmt.Errorf("node shell pod %s did not start (%s): %w", created.Name, lastReason, err)
+		}
 		return nil, fmt.Errorf("node shell pod %s did not start: %w", created.Name, err)
 	}
 	return created, nil
+}
+
+func shellContainerReady(pod *corev1.Pod) bool {
+	for _, cs := range pod.Status.ContainerStatuses {
+		if cs.Name == "shell" && cs.Ready && cs.State.Running != nil {
+			return true
+		}
+	}
+	return false
+}
+
+func podWaitReason(pod *corev1.Pod) string {
+	if pod == nil {
+		return ""
+	}
+	for _, cs := range append(append([]corev1.ContainerStatus{}, pod.Status.InitContainerStatuses...), pod.Status.ContainerStatuses...) {
+		if cs.State.Waiting != nil && cs.State.Waiting.Reason != "" {
+			if cs.State.Waiting.Message != "" {
+				return cs.State.Waiting.Reason + ": " + cs.State.Waiting.Message
+			}
+			return cs.State.Waiting.Reason
+		}
+	}
+	return string(pod.Status.Phase)
 }
 
 // DeleteNodeShell removes the helper pod. Missing pods are not an error.

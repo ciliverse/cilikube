@@ -1,6 +1,8 @@
 package handlers
 
 import (
+	"strings"
+
 	"github.com/ciliverse/cilikube/internal/service"
 	"github.com/ciliverse/cilikube/pkg/k8s"
 	"github.com/ciliverse/cilikube/pkg/utils"
@@ -24,7 +26,23 @@ func (h *PodMetricsHandler) ListPodMetrics(c *gin.Context) {
 		return
 	}
 	namespace := c.Query("namespace")
-	data := h.service.ListPodMetrics(k8sClient.Config, namespace)
+	var keys map[string]bool
+	if selection, present := c.GetQuery("keys"); present {
+		keys = map[string]bool{}
+		for _, key := range strings.Split(selection, ",") {
+			keys[key] = true
+		}
+	}
+	data := h.service.ListForPage(c.Request.Context(), k8sClient.Config, namespace, keys)
+	id := k8s.RequestClusterID(c, h.clusterManager)
+	visible := data.Pods[:0]
+	for _, pod := range data.Pods {
+		if k8s.AllowClusterAccess(c, id, pod.Namespace) {
+			visible = append(visible, pod)
+		}
+	}
+	data.Pods = visible
+	data.Total = len(visible)
 	// Always 200 — Available flag tells the UI whether metrics-server works.
 	utils.ApiSuccess(c, data, "pod metrics retrieved")
 }

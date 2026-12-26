@@ -20,6 +20,8 @@ type UserStore interface {
 	GetUserByUsername(username string) (*User, error)
 	GetUserByEmail(email string) (*User, error)
 	UpdateUser(user *User) error
+	UpdateLoginTime(id uint, at time.Time) error
+	UpdateTOTP(user *User) error
 	DeleteUser(id uint) error
 	ListUsers(offset, limit int) ([]*User, int64, error)
 }
@@ -55,12 +57,19 @@ type OAuthStore interface {
 
 // AuditLogQuery filters audit log listings.
 type AuditLogQuery struct {
-	UserID    *uint
-	Action    string
-	StartTime *time.Time
-	EndTime   *time.Time
-	Offset    int
-	Limit     int
+	SummaryOnly bool
+	DenialsOnly bool
+	ClusterID   string
+	Namespace   string
+	ObjectUID   string
+	ApprovalID  string
+	BatchID     string
+	UserID      *uint
+	Action      string
+	StartTime   *time.Time
+	EndTime     *time.Time
+	Offset      int
+	Limit       int
 }
 
 // AuditLogStore defines all methods required for managing audit logs.
@@ -85,6 +94,7 @@ type LoginAttemptStore interface {
 type UserSessionStore interface {
 	CreateUserSession(session *UserSession) error
 	GetUserSession(sessionID string) (*UserSession, error)
+	// UpdateUserSession only advances LastSeen on an existing active session.
 	UpdateUserSession(session *UserSession) error
 	DeleteUserSession(sessionID string) error
 	GetUserSessions(userID uint) ([]*UserSession, error)
@@ -136,6 +146,14 @@ type Store interface {
 	AuditLogStore
 	LoginAttemptStore
 	UserSessionStore
+	// ChangePasswordAndRevokeSessions applies both changes atomically.
+	ChangePasswordAndRevokeSessions(user *User) (int64, error)
+	AdmitUserSession(session *UserSession, limit int) ([]UserSession, error)
+	SetUserActive(user *User, active bool) error
+	UserDirectory(query UserQuery) ([]UserEntry, int64, error)
+	CreateUserWithRoles(user *User, roleIDs []uint, actor uint) error
+	// ChangeUserRoles commits the edit and invalidates superseded sessions together.
+	ChangeUserRoles(change RoleChange) error
 	EnvironmentStore
 	AccessGrantStore
 	RoleNavPolicyStore

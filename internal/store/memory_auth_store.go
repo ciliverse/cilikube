@@ -95,14 +95,15 @@ func (s *MemoryAuthStore) Initialize() error {
 
 	// Create default admin user
 	adminUser := &User{
-		ID:            s.nextUserID,
-		Username:      "admin",
-		Email:         "admin@cilikube.com",
-		DisplayName:   "System Administrator",
-		IsActive:      true,
-		EmailVerified: true,
-		CreatedAt:     time.Now(),
-		UpdatedAt:     time.Now(),
+		ID:                 s.nextUserID,
+		Username:           "admin",
+		Email:              "admin@cilikube.com",
+		DisplayName:        "System Administrator",
+		IsActive:           true,
+		EmailVerified:      true,
+		MustChangePassword: true,
+		CreatedAt:          time.Now(),
+		UpdatedAt:          time.Now(),
 	}
 	// Set password
 	err := adminUser.HashPassword("12345678")
@@ -196,6 +197,18 @@ func (s *MemoryAuthStore) GetUserByEmail(email string) (*User, error) {
 	return &userCopy, nil
 }
 
+func (s *MemoryAuthStore) UpdateLoginTime(id uint, at time.Time) error {
+	s.mutex.Lock()
+	defer s.mutex.Unlock()
+	return updateLoginTime(s.users[id], at)
+}
+
+func (s *MemoryAuthStore) UpdateTOTP(user *User) error {
+	s.mutex.Lock()
+	defer s.mutex.Unlock()
+	return updateMemoryTOTP(s.users[user.ID], user)
+}
+
 func (s *MemoryAuthStore) UpdateUser(user *User) error {
 	s.mutex.Lock()
 	defer s.mutex.Unlock()
@@ -205,29 +218,7 @@ func (s *MemoryAuthStore) UpdateUser(user *User) error {
 		return fmt.Errorf("user with ID %d not found", user.ID)
 	}
 
-	// Check if username is being changed and if it conflicts
-	if existingUser.Username != user.Username {
-		if _, exists := s.usersByName[user.Username]; exists {
-			return fmt.Errorf("username '%s' already exists", user.Username)
-		}
-		delete(s.usersByName, existingUser.Username)
-		s.usersByName[user.Username] = user
-	}
-
-	// Check if email is being changed and if it conflicts
-	if existingUser.Email != user.Email {
-		if _, exists := s.usersByEmail[user.Email]; exists {
-			return fmt.Errorf("email '%s' already exists", user.Email)
-		}
-		delete(s.usersByEmail, existingUser.Email)
-		s.usersByEmail[user.Email] = user
-	}
-
-	user.UpdatedAt = time.Now()
-	userCopy := *user
-	s.users[user.ID] = &userCopy
-
-	return nil
+	return replaceMemoryUser(s.users, s.usersByName, s.usersByEmail, existingUser, user)
 }
 
 func (s *MemoryAuthStore) DeleteUser(id uint) error {
@@ -623,69 +614,11 @@ func (s *MemoryAuthStore) CreateAuditLog(log *AuditLog) error {
 }
 
 func (s *MemoryAuthStore) GetAuditLogsByUserID(userID uint, offset, limit int) ([]*AuditLog, int64, error) {
-	s.mutex.RLock()
-	defer s.mutex.RUnlock()
-
-	filteredLogs := make([]*AuditLog, 0)
-
-	for _, log := range s.auditLogs {
-		if log.UserID != nil && *log.UserID == userID {
-			filteredLogs = append(filteredLogs, log)
-		}
-	}
-
-	total := int64(len(filteredLogs))
-
-	// Apply pagination
-	start := offset
-	end := offset + limit
-	if start > len(filteredLogs) {
-		start = len(filteredLogs)
-	}
-	if end > len(filteredLogs) {
-		end = len(filteredLogs)
-	}
-
-	result := make([]*AuditLog, 0)
-	for i := start; i < end; i++ {
-		logCopy := *filteredLogs[i]
-		result = append(result, &logCopy)
-	}
-
-	return result, total, nil
+	return s.QueryAuditLogs(AuditLogQuery{UserID: &userID, Offset: offset, Limit: limit})
 }
 
 func (s *MemoryAuthStore) GetAuditLogsByAction(action string, offset, limit int) ([]*AuditLog, int64, error) {
-	s.mutex.RLock()
-	defer s.mutex.RUnlock()
-
-	filteredLogs := make([]*AuditLog, 0)
-
-	for _, log := range s.auditLogs {
-		if log.Action == action {
-			filteredLogs = append(filteredLogs, log)
-		}
-	}
-
-	total := int64(len(filteredLogs))
-
-	// Apply pagination
-	start := offset
-	end := offset + limit
-	if start > len(filteredLogs) {
-		start = len(filteredLogs)
-	}
-	if end > len(filteredLogs) {
-		end = len(filteredLogs)
-	}
-
-	result := make([]*AuditLog, 0)
-	for i := start; i < end; i++ {
-		logCopy := *filteredLogs[i]
-		result = append(result, &logCopy)
-	}
-
-	return result, total, nil
+	return s.QueryAuditLogs(AuditLogQuery{Action: action, Offset: offset, Limit: limit})
 }
 
 func (s *MemoryAuthStore) ListAuditLogs(offset, limit int) ([]*AuditLog, int64, error) {
@@ -695,41 +628,5 @@ func (s *MemoryAuthStore) ListAuditLogs(offset, limit int) ([]*AuditLog, int64, 
 func (s *MemoryAuthStore) QueryAuditLogs(q AuditLogQuery) ([]*AuditLog, int64, error) {
 	s.mutex.RLock()
 	defer s.mutex.RUnlock()
-
-	filtered := make([]*AuditLog, 0)
-	for _, log := range s.auditLogs {
-		if q.UserID != nil && (log.UserID == nil || *log.UserID != *q.UserID) {
-			continue
-		}
-		if q.Action != "" && log.Action != q.Action {
-			continue
-		}
-		if q.StartTime != nil && log.CreatedAt.Before(*q.StartTime) {
-			continue
-		}
-		if q.EndTime != nil && log.CreatedAt.After(*q.EndTime) {
-			continue
-		}
-		logCopy := *log
-		filtered = append(filtered, &logCopy)
-	}
-
-	for i, j := 0, len(filtered)-1; i < j; i, j = i+1, j-1 {
-		filtered[i], filtered[j] = filtered[j], filtered[i]
-	}
-
-	total := int64(len(filtered))
-	start := q.Offset
-	limit := q.Limit
-	if limit <= 0 {
-		limit = 20
-	}
-	end := start + limit
-	if start > len(filtered) {
-		return []*AuditLog{}, total, nil
-	}
-	if end > len(filtered) {
-		end = len(filtered)
-	}
-	return filtered[start:end], total, nil
+	return q.memoryPage(s.auditLogs)
 }

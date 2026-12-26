@@ -5,7 +5,7 @@
 </div>
 
 <div align="center">
-  <img src="https://img.shields.io/badge/Release-v1.7.0-green?style=flat-square" alt="Release v1.7.0">
+  <img src="https://img.shields.io/badge/Source-v1.8.0-blue?style=flat-square" alt="Source v1.8.0">
   <img src="https://img.shields.io/badge/Frontend-React%2019-61DAFB?style=flat-square&logo=react" alt="React 19">
   <img src="https://img.shields.io/badge/Frontend-TypeScript%207-blue?style=flat-square&logo=typescript" alt="TypeScript 7">
   <img src="https://img.shields.io/badge/Frontend-Vite%208-blue?style=flat-square&logo=vite" alt="Vite 8">
@@ -18,40 +18,194 @@
   <img src="https://img.shields.io/github/forks/ciliverse/cilikube?style=social" alt="GitHub Forks">
 </div>
 
-## 🌟 项目支持
+CiliKube 是开源的 Kubernetes 多集群管理平台。你可以从告警定位到 Pod，让只读 AI 调查员结合日志和事件查找原因，再在控制台核对并确认变更。
 
-感谢您对 CiliKube 的关注。如果您认为本项目对您的 Kubernetes 管理工作具有价值，请考虑为仓库点亮星标 ⭐。社区支持是推动项目持续发展和改进的重要动力。
+[体验模拟集群](https://cilikube.cillian.website) · [服务端 v1.8.0](https://github.com/ciliverse/cilikube/releases/tag/v1.8.0) · [桌面版](https://github.com/ciliverse/cilikube/releases/tag/v1.8.0-desktop.1) · [部署指南](deployments/README.md) · [API 文档](api/v1/README.md)
 
-关注微信公众号**希里安**，获取最新版本发布信息和技术洞察。
+![CiliKube 1.8.0 集群总览，展示三个模拟集群的健康状态](docs/v1.8.0/zh-fleet.png)
 
-## 🤝 贡献者
+## 下载 CiliKube 1.8.0
 
-<a href="https://github.com/ciliverse/cilikube/graphs/contributors">
-  <img src="https://contrib.rocks/image?repo=ciliverse/cilikube" />
-</a>
+| 使用方式 | 下载 |
+| --- | --- |
+| Linux 服务端，内含控制台 | [amd64](https://github.com/ciliverse/cilikube/releases/download/v1.8.0/CiliKube-1.8.0-linux-amd64.tar.gz) · [arm64](https://github.com/ciliverse/cilikube/releases/download/v1.8.0/CiliKube-1.8.0-linux-arm64.tar.gz) · [配置说明](deployments/linux/README.md) |
+| Docker 离线镜像 | [amd64](https://github.com/ciliverse/cilikube/releases/download/v1.8.0/CiliKube-1.8.0-images-linux-amd64.tar.gz) · [arm64](https://github.com/ciliverse/cilikube/releases/download/v1.8.0/CiliKube-1.8.0-images-linux-arm64.tar.gz) · [compose.yaml](https://github.com/ciliverse/cilikube/releases/download/v1.8.0/compose.yaml) |
+| Kubernetes | [Helm Chart 1.8.0](https://github.com/ciliverse/cilikube/releases/download/v1.8.0/cilikube-1.8.0.tgz) · [原生清单](deployments/kubernetes/README.md) |
+| Windows x64 | [安装版](https://github.com/ciliverse/cilikube/releases/download/v1.8.0-desktop.1/CiliKube-1.8.0-win-x64-setup.exe) · [便携版](https://github.com/ciliverse/cilikube/releases/download/v1.8.0-desktop.1/CiliKube-1.8.0-win-x64-portable.exe) |
+| macOS | [Apple Silicon DMG](https://github.com/ciliverse/cilikube/releases/download/v1.8.0-desktop.1/CiliKube-1.8.0-mac-arm64.dmg) · [Intel DMG](https://github.com/ciliverse/cilikube/releases/download/v1.8.0-desktop.1/CiliKube-1.8.0-mac-x64.dmg) |
+| Linux x64 | [AppImage](https://github.com/ciliverse/cilikube/releases/download/v1.8.0-desktop.1/CiliKube-1.8.0-linux-x86_64.AppImage) |
+| SHA-256 | [服务端、镜像与 Chart](https://github.com/ciliverse/cilikube/releases/download/v1.8.0/SHA256SUMS) · [桌面版](https://github.com/ciliverse/cilikube/releases/download/v1.8.0-desktop.1/SHA256SUMS) |
 
-我们向所有通过代码贡献、问题报告和功能建议帮助改进 CiliKube 的贡献者表示诚挚的谢意。
+安装前请用对应的 SHA-256 文件校验下载内容。桌面安装包未签名。全新私有部署使用 `admin` / `12345678` 首次登录后需立即修改密码。公网演示站使用独立演示账号和模拟数据。
 
-## 🏢 赞助支持
+**从 1.7 升级** · 启动前备份数据库、上传文件、配置和密钥。沿用原加密密钥，前后端同步升级。SQLite 仅支持单实例。扩容前请阅读 [PostgreSQL 多副本要求](deployments/helm/README.md#high-availability)。
 
-本项目的 CDN 加速和安全防护服务由腾讯 EdgeOne 慷慨赞助。
+## 使用 Docker Compose
 
-<a href="https://edgeone.ai/zh?from=github">
-  <img src="https://edgeone.ai/media/34fe3a45-492d-4ea4-ae5d-ea1087ca7b4b.png" alt="EdgeOne" width="350" height="50">
-</a>
+把 [compose.yaml](https://github.com/ciliverse/cilikube/releases/download/v1.8.0/compose.yaml) 下载到独立目录。控制台监听 <http://127.0.0.1:8088>，API 由前端代理。仅在**首次安装**时生成密钥。
 
-## 📖 产品概述
+```bash
+umask 077
+if [ ! -e .env ]; then
+  printf 'JWT_SECRET=%s\nENCRYPTION_KEY=%s\n' "$(openssl rand -hex 32)" "$(openssl rand -hex 16)" > .env
+fi
+docker compose -f compose.yaml up -d --wait
+curl -fsS http://127.0.0.1:8088/api/v1/system/version
+```
 
-CiliKube 是开源的 Kubernetes 多集群管理平台，技术栈为 React + TypeScript + Go / Gin。  
-**v1.0 起，登录后先进 AI 工作台；资源控制台仍在，但不再是唯一入口。**
+以下镜像支持 Linux amd64 和 arm64。离线环境先[导入对应架构的镜像包](deployments/docker/README.md)，再使用 `--pull never` 启动。卷校验镜像只用于专用恢复样本。
 
-定位一句话：
+```text
+ghcr.io/ciliverse/cilikube:v1.8.0
+ghcr.io/ciliverse/cilikube-web:v1.8.0
+ghcr.io/ciliverse/cilikube:volume-check-v1.8.0
+```
 
-**AI 是领航员 / 只读调查员，控制台仍是真相源。**
+## 使用 Helm 安装
 
-问清楚「现在怎么样、哪儿挂了」，再顺着线索进详情、日志或终端动手；AI 默认只读查证，不替你在集群里乱改。
+先按 [Helm 指南](deployments/helm/README.md#quick-start)创建包含私有密钥的 `~/.cilikube-values.yaml`，并核对 Kubernetes 权限。请使用独立命名空间和支持写入的存储类。
 
-### v1.7.0（当前）
+```bash
+helm repo add ciliverse https://charts.cillian.website
+helm repo update ciliverse
+helm upgrade --install cilikube ciliverse/cilikube --version 1.8.0 \
+  -n cilikube --create-namespace -f "$HOME/.cilikube-values.yaml" --wait
+kubectl -n cilikube port-forward svc/cilikube-frontend 8888:80
+```
+
+## 桌面版
+
+[桌面版](desktop/README.md)内置控制台和仅监听本机的 Go 服务。通过「接入集群」从本机 kubeconfig 导入上下文。升级前备份应用数据目录。Windows SmartScreen 和 macOS Gatekeeper 可能会提示安装包未签名。
+
+## v1.8.0 更新
+
+- 在头像菜单的「外观与布局」中调整顶栏样式和菜单顺序，也可以点击侧栏图钉固定页面。
+- 在集群总览中筛选需关注的集群，单独刷新失败的卡片。进入集群概览后可自定义仪表盘布局和刷新间隔，查看六项组件与 API 检测结果。
+- 在「可观测 → 告警中心」查看集群事件、平台告警和 Alertmanager 告警。数据库模式支持管理员确认、静默、恢复记录与 Webhook 重试。仪表盘布局和已读状态按账号保存在当前浏览器。[接入说明](docs/design/alert-center.zh-CN.md)
+- 按 `Ctrl+K` 或 `⌘K` 查看固定入口和最近访问，输入关键词搜索菜单和当前集群资源。最近访问仅在当前标签页保留菜单路径。
+- [资源列表](api/v1/README.md#resource-pages-and-favorites)默认每页 100 条，按 `Alt+/` 定位筛选，可调整列、跨页收藏，五分钟内从详情返回可恢复原位置。启用自动刷新后每 30 秒更新普通列表首页，翻页和查看收藏时暂停。
+- 资源详情、快捷 YAML 和 Pod 工作台的[删除确认](api/v1/README.md#conditional-resource-deletion)固定集群、对象 UID 和版本。确认期间发生修改或同名重建时需要重新核对，控制台不会退回按名称删除。
+- 通过「集群信息 → 跨集群搜索」查找 Pod、Deployment、Service、StatefulSet 和 Node。搜索链接包含筛选条件，详情在新标签页中打开对应集群。
+- 在「关于 CiliKube」中核对前后端版本、查看构建信息。版本不同会显示提醒。
+- 各标签页独立选择目标集群。编辑 YAML 遇到版本冲突时保留草稿，快照恢复前可预览对象，默认排除 Secret。
+- [定向调查](api/v1/README.md#workload-investigations)固定集群和对象 UID。核对 Deployment 历史模板后可手动预演回退。普通对话可能向已配置的模型提供历史和工具结果。
+- 通过[只读报告](api/v1/README.md#read-only-reports)检查升级风险、Argo CD 漂移、服务端点、七日用量和可选的 OpenCost 分摊。
+- 在「安全与合规」按工作负载、严重度、例外到期日筛选 Trivy 和 Kyverno 报告并复查。从告警或 Pod 进入「历史日志」，查询 Loki 保留的日志，按配置跳转到追踪平台。
+- 从 PVC 查看[存储诊断与卷快照](api/v1/README.md#storage-diagnostics-and-snapshots)，创建卷快照需要服务端预演和用户确认。管理员可在审计页查看[保留与外送](api/v1/README.md#audit-retention-and-delivery)。自动清理和 HTTPS 外送默认关闭，接入方式见 [Helm 配置](deployments/helm/README.md#compliance-logs-storage-and-audit)。
+- 批量变更工作负载前逐项预演，按批次编号查[审计记录](api/v1/README.md#audit-history)。在个人资料中管理验证器和 Passkey。
+- 通过[项目与团队](api/v1/README.md#projects-and-operations)分配命名空间预算并按 OIDC 组授权。管理员可核对插件版本和权限，在模拟环境预演分批升级，确认健康达标后再放行。
+- 查看 [Velero 和 CSI 备份证据](api/v1/README.md#volume-recovery-drills)，隔离恢复专用样本卷并导出演练报告。[PostgreSQL 多副本](deployments/helm/README.md#high-availability)共享确认票据和任务租约，SQLite 继续用于单实例。
+- 使用[隔离集成测试](tests/integration/README.md)在两套临时 Kubernetes API Server 上验证生产构建的控制台。
+
+## 控制台预览
+
+![集群概览和组件检查](docs/v1.8.0/zh-overview.png)
+
+<details>
+<summary>查看 Pod 列表、告警中心和 AI 工作台</summary>
+
+![Pod 资源与指标](docs/v1.8.0/zh-pods.png)
+
+![告警中心](docs/v1.8.0/zh-alerts.png)
+
+![只读 AI 工作台](docs/v1.8.0/zh-ai.png)
+
+</details>
+
+## 🚀 技术架构
+
+**系统要求**:
+- Node.js 24.x, pnpm 10.33.0
+- Go >= 1.26.0 及 CGO 所需的 C 编译器
+- Kubernetes / kubectl 1.36.2 （测试版本）
+- Kubernetes / kubectl 1.36.2（与 client-go 对齐）
+
+**前端架构**:
+- **核心技术**: `React 19` `TypeScript 7` `Vite 8` `Tailwind CSS 4`
+- **数据 / 路由**: `TanStack Query` `React Router`
+- **动效 / 图表**: `Framer Motion` `Recharts`
+- **HTTP 客户端**: `Axios`
+- 原 Vue 前端仍保留在独立仓库 [cilikube-web](https://github.com/ciliverse/cilikube-web)
+
+**后端架构**:
+- **框架**: `Go` `Gin`
+- **Kubernetes 集成**: `client-go`
+- **身份认证**: `JWT`
+- **实时通信**: `Gorilla WebSocket`
+- **配置管理**: `Viper`
+- **日志系统**: `Zap Logger`
+- **AI**: mock / OpenAI 兼容 SSE（只读工具调用）
+
+## ✨ 现有功能
+
+- **AI 工作台**: 登录首页、SSE 对话、只读工具、Skill（含 `/` 与自定义）、资源页「用 AI 调查」、会话历史、一键进控制台
+- **应用市场**: Helm Chart 目录与搜索、仓库管理、Chart README 与默认 values、安装与升级、已安装 Release 的回滚与卸载
+- **集群总览**: 多集群健康卡片、环境标签、单卡 AI 巡检 / 舰队巡检
+- **认证与权限**: JWT 登录、GitHub OAuth（可选）、Casbin RBAC；用户 / 角色 / 系统设置；安全审计
+- **导航**: 管理员按角色控制侧栏可见性、用户自行排序与隐藏、上下文栏按路由作用域显隐
+- **多集群**: 集群导入与切换、本地 kubeconfig 上下文导入
+- **概览与检索**: 全局资源搜索、Events 事件流
+- **集群资源**:
+  - Nodes（cordon / uncordon / drain、污点与标签）/ Namespaces / CRDs
+  - Workloads：Pods（日志 / Web 终端）、Deployments、StatefulSets、DaemonSets、ReplicaSets、ReplicationControllers、PodTemplates、Jobs、CronJobs、HPA、PDB
+  - Network：Services、Endpoints、EndpointSlices、Ingress、IngressClasses、ServiceCIDRs、GatewayClasses、Gateways、HTTPRoutes、NetworkPolicies
+  - Config：ConfigMaps、Secrets、ServiceAccounts、ResourceQuotas、LimitRanges、Mutating / ValidatingWebhooks
+  - Storage：PV / PVC / StorageClass、VolumeAttachments、CSIDrivers、CSINodes
+  - Scheduling：PriorityClasses、RuntimeClasses、Leases
+  - Access：Roles、RoleBindings、ClusterRoles、ClusterRoleBindings
+- **可观测与运维**: Monitoring（Prometheus）、Topology、Timeline、审计、API Proxy、资源 YAML 查看 / 编辑
+- **多主题 / 中文界面**
+
+## 💻 本地开发
+
+### 环境准备
+1. 安装 [Node.js](https://nodejs.org/) (24.x) 和 [pnpm](https://pnpm.io/) (10.33.0)
+2. 安装 [Go](https://go.dev/) (>=1.26)
+3. 拥有一个 Kubernetes 集群，并配置好 kubeconfig 文件 (默认读取 `~/.kube/config`)
+
+### 运行前端
+```bash
+# 进入前端目录（本仓库 monorepo 下的 web/）
+cd web
+# 安装依赖
+pnpm install --frozen-lockfile
+# 启动开发服务器
+pnpm dev
+```
+
+访问 http://localhost:8888 即可看到前端界面。
+
+### 运行后端
+```bash
+# 在仓库根目录
+# 运行后端服务 (默认监听 8080 端口)
+# 配置文件在 configs/config.yaml 中修改
+go run cmd/server/main.go
+```
+
+### 构建项目
+```bash
+# 构建前端生产环境包 (输出到 web/dist)
+cd web
+pnpm build
+
+# 构建后端可执行文件
+cd ..
+go build -o bin/cilikube cmd/server/main.go
+```
+
+### 集成测试
+
+按[隔离测试说明](tests/integration/README.md)准备依赖后运行 `make test-integration`。脚本使用两套临时 Kubernetes API Server 和 Chromium，无需现有集群。
+
+### 版本维护
+
+以根目录的 `VERSION` 为准。修改后执行 `make sync-version` 同步 Web、桌面端、部署清单和 Chart，再用 `make check-version` 核对。Go 编译时嵌入版本号，运行时可用 `CILIKUBE_VERSION` 覆盖。
+
+<details>
+<summary>历史版本 v1.0–v1.7</summary>
+
+### v1.7.0
 
 - **健康扫描**：调查员先调用 `scan_health`。覆盖等待原因（CrashLoop、ImagePull、配置缺失）、Pending / Failed Pod、副本没就绪的 Deployment、NotReady 或有压力的节点，以及最近的 Warning 事件。Pod 列表和详情页会在这些原因旁边给一行说明。
 - **对话里看指标**：`get_metrics` 读 metrics-server 的 Pod 或节点用量。配了 Prometheus 时，`query_prometheus` 跑一条即时 PromQL；公网演示用模拟曲线回答。
@@ -108,246 +262,29 @@ CiliKube 是开源的 Kubernetes 多集群管理平台，技术栈为 React + Ty
 - **桌面客户端**：Windows / macOS / Linux，内嵌后端读本机 kubeconfig
 - **多主题**：tron / paper / matrix / amber / nord / sakura / midnight-violet / solarized
 
-<div align="center">
-  <img src="docs/v1.5.0/02-marketplace.png" alt="应用市场" width="100%">
-  <p><strong>应用市场 · 顶栏三段切换后面的 Helm Chart 目录</strong></p>
-</div>
-
-<div align="center">
-  <img src="docs/v1.5.0/01-ai-landing.png" alt="AI 落地页" width="100%">
-  <p><strong>AI 落地页 · Skills · 先问诊再动手</strong></p>
-</div>
-
-<div align="center">
-  <img src="docs/v1.5.0/06-topology.png" alt="拓扑 Traffic" width="100%">
-  <p><strong>拓扑图 · Traffic 模式 RPS 流动（Service → 工作负载 → Pod）</strong></p>
-</div>
-
-<div align="center">
-  <img src="docs/v1.5.0/07-timeline.png" alt="时间线" width="100%">
-  <p><strong>时间线 · 状态散点 + 事件流</strong></p>
-</div>
-
-<div align="center">
-  <img src="docs/v1.5.0/04-fleet-overview.png" alt="集群总览" width="100%">
-  <p><strong>集群总览 · 多集群健康卡片</strong></p>
-</div>
-
-<details>
-<summary>更多界面（Chart 详情 · 节点 · Pods · Monitoring · 侧栏定制 · 登录 · 主题）</summary>
-
-<br>
-
-<div align="center">
-  <img src="docs/v1.5.0/03-chart-detail.png" alt="Chart 详情" width="100%">
-  <p><strong>Chart 详情 · 安装前先看 README 与默认 values</strong></p>
-</div>
-
-<div align="center">
-  <img src="docs/v1.5.0/05-nodes.png" alt="节点" width="100%">
-  <p><strong>节点 · 列表里直接 cordon / drain / 改污点</strong></p>
-</div>
-
-<div align="center">
-  <img src="docs/v1.5.0/09-pods.png" alt="Pods 列表" width="100%">
-  <p><strong>Pods · CPU/MEM 对 requests 与 limits 的占比</strong></p>
-</div>
-
-<div align="center">
-  <img src="docs/v1.5.0/08-monitoring.png" alt="Monitoring" width="100%">
-  <p><strong>Monitoring · Showcase Prometheus 时序</strong></p>
-</div>
-
-<div align="center">
-  <img src="docs/v1.5.0/10-nav-customizer.png" alt="侧栏定制" width="100%">
-  <p><strong>侧栏定制 · 每个用户自己排序或隐藏菜单</strong></p>
-</div>
-
-<div align="center">
-  <img src="docs/v1.5.0/00-login.png" alt="登录页" width="100%">
-  <p><strong>登录页 · Showcase 一键演示账号</strong></p>
-</div>
-
-<div align="center">
-  <img src="docs/v1.5.0/11-themes-collage.png" alt="十套主题" width="100%">
-  <p><strong>十套主题概览</strong></p>
-</div>
-
 </details>
 
-## ✨ 核心优势
+## 🌟 项目支持
 
-1. **先问诊，再深潜**: 登录先进 AI，控制台与应用市场在顶栏一键可达；资源页与舰队卡都能把上下文扔回调查员
-2. **先看路径，再看历史**: Topology（Traffic）看 Service → 工作负载 → Pod 流量；Timeline 看状态色带与事件
-3. **只读边界清晰**: 默认 Agent 是集群调查员；写操作、审批、备份仍走控制台与既有流程
-4. **浏览器 + 桌面**: 同一套界面；桌面双击连本机 kubeconfig，不必先搭 Web
+感谢您对 CiliKube 的关注。如果您认为本项目对您的 Kubernetes 管理工作具有价值，请考虑为仓库点亮星标 ⭐。社区支持是推动项目持续发展和改进的重要动力。
 
-## 🎯 目标用户
+关注微信公众号**希里安**，获取最新版本发布信息和技术洞察。
 
-- **云原生 / DevOps**: 需要轻量、可定制的多集群界面，并愿意先问诊再动手
-- **前端开发者**: 寻求 **React + TypeScript + Tailwind** 实践经验
-- **后端开发者**: 学习 **Go + Gin** 与 **client-go** 集成
-- **学习者**: 边用边理解 Kubernetes 资源模型与排障路径
+## 🤝 贡献者
 
-## 💡 项目起源
+<a href="https://github.com/ciliverse/cilikube/graphs/contributors">
+  <img src="https://contrib.rocks/image?repo=ciliverse/cilikube" />
+</a>
 
-CiliKube 源于全栈学习与云原生实践：把想法做成能点开的产品。  
-v1.0 在资源控制台之上，补了一层更接近真实排障顺序的入口——先问清楚，再动手改。
+我们向所有通过代码贡献、问题报告和功能建议帮助改进 CiliKube 的贡献者表示诚挚的谢意。
 
-## 🌐 在线预览
+## 🏢 赞助支持
 
-- 在线演示: https://cilikube.cillian.website  
-  （公网 Demo 为 Showcase **模拟舰队**，登录页可一键填演示账号；勿当生产运维台）
+本项目的 CDN 加速和安全防护服务由腾讯 EdgeOne 慷慨赞助。
 
-## 📚 文档
-
-- 演示 / 产品站: [cilikube.cillian.website](https://cilikube.cillian.website)
-- 介绍文: [CiliKube 1.0.0 博客](https://www.cillian.website/post/20260730/)
-
-## 🚀 技术架构
-
-**系统要求**:
-- Node.js >= 20.0.0 (开发和测试版本 v24.14.1)
-- Go >= 1.26.0 (开发和测试版本 v1.26.4)
-- PNPM >= 10.x
-- Kubernetes / kubectl 1.36.2（与 client-go 对齐）
-
-**前端架构**:
-- **核心技术**: `React 19` `TypeScript 7` `Vite 8` `Tailwind CSS 4`
-- **数据 / 路由**: `TanStack Query` `React Router`
-- **动效 / 图表**: `Framer Motion` `Recharts`
-- **HTTP 客户端**: `Axios`
-- 原 Vue 前端仍保留在独立仓库 [cilikube-web](https://github.com/ciliverse/cilikube-web)
-
-**后端架构**:
-- **框架**: `Go` `Gin`
-- **Kubernetes 集成**: `client-go`
-- **身份认证**: `JWT`
-- **实时通信**: `Gorilla WebSocket`
-- **配置管理**: `Viper`
-- **日志系统**: `Zap Logger`
-- **AI**: mock / OpenAI 兼容 SSE（只读工具调用）
-
-## ✨ 现有功能
-
-- **AI 工作台**: 登录首页、SSE 对话、只读工具、Skill（含 `/` 与自定义）、资源页「用 AI 调查」、会话历史、一键进控制台
-- **应用市场**: Helm Chart 目录与搜索、仓库管理、Chart README 与默认 values、安装与升级、已安装 Release 的回滚与卸载
-- **集群总览**: 多集群健康卡片、环境标签、单卡 AI 巡检 / 舰队巡检
-- **认证与权限**: JWT 登录、GitHub OAuth（可选）、Casbin RBAC；用户 / 角色 / 系统设置；安全审计
-- **导航**: 管理员按角色控制侧栏可见性、用户自行排序与隐藏、上下文栏按路由作用域显隐
-- **多集群**: 集群导入与切换、本地 kubeconfig 上下文导入
-- **概览与检索**: 全局资源搜索、Events 事件流
-- **集群资源**:
-  - Nodes（cordon / uncordon / drain、污点与标签）/ Namespaces / CRDs
-  - Workloads：Pods（日志 / Web 终端）、Deployments、StatefulSets、DaemonSets、ReplicaSets、ReplicationControllers、PodTemplates、Jobs、CronJobs、HPA、PDB
-  - Network：Services、Endpoints、EndpointSlices、Ingress、IngressClasses、ServiceCIDRs、GatewayClasses、Gateways、HTTPRoutes、NetworkPolicies
-  - Config：ConfigMaps、Secrets、ServiceAccounts、ResourceQuotas、LimitRanges、Mutating / ValidatingWebhooks
-  - Storage：PV / PVC / StorageClass、VolumeAttachments、CSIDrivers、CSINodes
-  - Scheduling：PriorityClasses、RuntimeClasses、Leases
-  - Access：Roles、RoleBindings、ClusterRoles、ClusterRoleBindings
-- **可观测与运维**: Monitoring（Prometheus）、Topology、Timeline、审计、API Proxy、资源 YAML 查看 / 编辑
-- **多主题 / 中文界面**
-
-## 🖥️ 桌面版（Windows / macOS / Linux）
-
-双击即用：Electron 壳 + 内嵌 Go 后端，自动读取本机 kubeconfig（`~/.kube/config` 或 `%USERPROFILE%\.kube\config`）。
-
-最新版：**[v1.0.0-desktop.1](https://github.com/ciliverse/cilikube/releases/tag/v1.0.0-desktop.1)**
-
-| 平台 | 下载 |
-| --- | --- |
-| Windows x64 | [安装包](https://github.com/ciliverse/cilikube/releases/download/v1.0.0-desktop.1/CiliKube-1.0.0-win-x64-setup.exe) / [便携版](https://github.com/ciliverse/cilikube/releases/download/v1.0.0-desktop.1/CiliKube-1.0.0-win-x64-portable.exe) |
-| macOS Apple Silicon | [DMG](https://github.com/ciliverse/cilikube/releases/download/v1.0.0-desktop.1/CiliKube-1.0.0-mac-arm64.dmg) |
-| Linux x64 | [AppImage](https://github.com/ciliverse/cilikube/releases/download/v1.0.0-desktop.1/CiliKube-1.0.0-linux-x86_64.AppImage) |
-
-- **首次登录**：`admin` / `12345678`（首次登录会强制改密）
-- **说明**：当前未代码签名（Windows SmartScreen / macOS 可能提示拦截）。Intel Mac DMG 暂未发布。
-- **自己打包**：推送带 `desktop` 的 tag，CI 会同时打三端（各 runner 上需 CGO 编 SQLite）：
-
-```bash
-git tag v1.0.0-desktop.1
-git push origin v1.0.0-desktop.1
-```
-
-## 💻 本地开发
-
-### 环境准备
-1. 安装 [Node.js](https://nodejs.org/) (>=20) 和 [pnpm](https://pnpm.io/) (>=10)
-2. 安装 [Go](https://go.dev/) (>=1.26)
-3. 拥有一个 Kubernetes 集群，并配置好 kubeconfig 文件 (默认读取 `~/.kube/config`)
-
-### 运行前端
-```bash
-# 进入前端目录（本仓库 monorepo 下的 web/）
-cd web
-# 安装依赖
-pnpm install
-# 启动开发服务器
-pnpm dev
-```
-
-访问 http://localhost:8888 即可看到前端界面。
-
-### 运行后端
-```bash
-# 在仓库根目录
-# (可选) 更新 Go 依赖
-go mod tidy
-# 运行后端服务 (默认监听 8080 端口)
-# 配置文件在 configs/config.yaml 中修改
-go run cmd/server/main.go
-```
-
-### 构建项目
-```bash
-# 构建前端生产环境包 (输出到 web/dist)
-cd web
-pnpm build
-
-# 构建后端可执行文件
-cd ..
-go build -o bin/cilikube cmd/server/main.go
-```
-
-## 🐳 Docker 部署
-
-### 使用官方镜像
-```bash
-# 后端
-docker run -d --name cilikube -p 8080:8080 -v ~/.kube:/root/.kube:ro ghcr.io/ciliverse/cilikube:v1.7.0
-
-# 前端
-docker run -d --name cilikube-web -p 80:80 ghcr.io/ciliverse/cilikube-web:v1.7.0
-```
-
-### 使用 Docker Compose
-```bash
-docker-compose up -d
-```
-
-访问 http://localhost 即可。
-
-## ☸️ Kubernetes 部署 (Helm)
-
-### 环境准备
-- 安装 Helm (>=3.0)
-- 拥有一个 Kubernetes 集群，并配置好 kubeconfig 文件
-- 安装 kubectl (>=1.36.2)
-
-### 部署步骤
-```bash
-# 添加 Helm 仓库
-helm repo add ciliverse https://charts.cillian.website
-
-# 更新 Helm 仓库
-helm repo update
-
-# 安装 CiliKube
-helm install cilikube ciliverse/cilikube -n cilikube --create-namespace
-
-# 查看服务状态
-kubectl get svc cilikube -n cilikube
-```
+<a href="https://edgeone.ai/zh?from=github">
+  <img src="https://edgeone.ai/media/34fe3a45-492d-4ea4-ae5d-ea1087ca7b4b.png" alt="EdgeOne" width="350" height="50">
+</a>
 
 ## 🎨 历史界面（Vue）
 

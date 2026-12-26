@@ -1,0 +1,43 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <style>
+      body { padding: 16px; margin: 0; font: 14px/1.65 system-ui, sans-serif }
+      h1 { font-size: 17px; margin: 0 }
+      #ctx { font: 12px/1.6 ui-monospace, monospace; margin: 6px 0 14px; overflow-wrap: anywhere }
+      label { display: flex; gap: 10px; padding: 6px 0; cursor: pointer }
+      input { flex: none; margin: .35em 0 0; width: 16px; height: 16px; accent-color: #147f88 }
+      input:checked + span { opacity: .7; text-decoration: line-through }
+      small { display: block; opacity: .75; margin-top: 10px }
+    </style>
+  </head>
+  <body>
+    <h1 id="title"></h1>
+    <p id="ctx"></p>
+    <div id="checks"></div>
+    <small id="note"></small>
+    <script>
+      const zh = document.documentElement.lang === 'zh'
+      const { clusterId, namespace, name, resource } = window.cilikube || {}
+      document.getElementById('title').textContent = zh ? '变更前检查' : 'Before making changes'
+      document.getElementById('ctx').textContent = [clusterId, namespace, resource, name].filter(Boolean).join(' · ')
+      const steps = [
+        ['核对目标集群、命名空间和对象 UID。', 'Verify the cluster, namespace and object UID.'],
+        ['检查最近的事件、重启原因和日志时间窗。', 'Review recent events, restart reasons and log times.'],
+        ['确认备份范围和最近一次可用的恢复点。', 'Check backup coverage and the latest usable recovery point.'],
+        ['确认审批、维护窗口和回滚责任人。', 'Confirm approval, maintenance window and rollback owner.'],
+      ]
+      for (const step of steps) {
+        const label = document.createElement('label')
+        const box = document.createElement('input')
+        box.type = 'checkbox'
+        const text = document.createElement('span')
+        text.textContent = step[zh ? 0 : 1]
+        label.append(box, text)
+        document.getElementById('checks').append(label)
+      }
+      document.getElementById('note').textContent = zh ? '勾选仅在本页有效，不会执行变更。' : 'Checks last until this page closes. They do not apply changes.'
+    </script>
+  </body>
+</html>

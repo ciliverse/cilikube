@@ -57,3 +57,15 @@ func TestMCPListIsReadOnlyAndScanCallWorks(t *testing.T) {
 		t.Fatalf("expected method not found, got %#v", rpcErr)
 	}
 }
+
+func TestMCPReportsApplicationVersion(t *testing.T) {
+	t.Setenv("CILIKUBE_VERSION", "v2.3.4")
+	result, rpcErr := dispatchMCP(context.Background(), rpcRequest{Method: "initialize"}, nil, nil, "en")
+	if rpcErr != nil {
+		t.Fatal(rpcErr.Message)
+	}
+	info := result.(map[string]any)["serverInfo"].(map[string]any)
+	if info["version"] != "2.3.4" {
+		t.Fatalf("unexpected MCP server version %v", info["version"])
+	}
+}

@@ -48,3 +48,10 @@ configs/config.prod.yaml
 /data/*.xdb
 /data/*.xdb.tmp
 
+
+# Locally cached cluster installation bundles
+/data/provision-bundles/
+# Do not package local uploads or generated test coverage.
+/uploads/
+/coverage.out
+/coverage.html

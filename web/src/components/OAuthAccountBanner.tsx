@@ -36,7 +36,7 @@ export function OAuthAccountBanner() {
           <p
             className={cnClamp(
               'text-[11px] text-text-dim sm:text-xs',
-              expanded ? '' : 'line-clamp-2 sm:line-clamp-none',
+              expanded ? '' : 'hidden sm:block',
             )}
           >
             {t('oauthBanner.body')}
@@ -48,7 +48,7 @@ export function OAuthAccountBanner() {
           >
             {expanded ? t('oauthBanner.less') : t('oauthBanner.more')}
           </button>
-          <div className="flex flex-wrap gap-x-3 gap-y-1 pt-0.5 text-[11px] sm:text-xs">
+          <div className={cnClamp('flex-wrap gap-x-3 gap-y-1 pt-0.5 text-[11px] sm:text-xs', expanded ? 'flex' : 'hidden sm:flex')}>
             <Link to="/profile" className="text-cyan hover:underline">
               {t('oauthBanner.openProfile')}
             </Link>

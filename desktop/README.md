@@ -1,51 +1,44 @@
 # CiliKube Desktop
 
-Electron shell that launches the Go sidecar and loads the UI from `http://127.0.0.1:<port>`.
-
-## Artifacts (CI)
+[Download v1.8.0-desktop.1](https://github.com/ciliverse/cilikube/releases/tag/v1.8.0-desktop.1). The Electron app launches the bundled Go API and React console on a loopback port. Use **Connect cluster** to select a kubeconfig context.
 
 | Platform | Package |
 | --- | --- |
-| Windows x64 | `CiliKube-*-win-x64-setup.exe` / portable `.exe` |
-| macOS Apple Silicon | `CiliKube-*-mac-arm64.dmg` |
-| Linux x64 | `CiliKube-*-linux-x64.AppImage` |
+| Windows x64 | `CiliKube-1.8.0-win-x64-setup.exe` or `CiliKube-1.8.0-win-x64-portable.exe` |
+| macOS Apple Silicon | `CiliKube-1.8.0-mac-arm64.dmg` |
+| macOS Intel | `CiliKube-1.8.0-mac-x64.dmg` |
+| Linux x64 | `CiliKube-1.8.0-linux-x86_64.AppImage` |
 
-Triggered by tags like `v0.9.2-desktop.1` via `.github/workflows/release-desktop.yml`.
+Verify the file against `SHA256SUMS` in the desktop release before opening it. Use `Get-FileHash -Algorithm SHA256` on Windows, `shasum -a 256` on macOS or `sha256sum` on Linux. These builds are unsigned. Linux users may need FUSE 2 and must make the AppImage executable.
 
-Packaging must run on the target OS (or matching GitHub runner) because `gorm.io/driver/sqlite` → `mattn/go-sqlite3` needs CGO.
+On a fresh installation sign in with `admin` / `12345678` and change the password immediately. Quit the app and back up the entire application data directory before an upgrade. It contains the local database and configuration, including the keys that protect saved credentials.
 
-## Local (developers)
+## Native builds
+
+Use Node.js 24, pnpm 10.33.0, Go 1.26+ and a native C compiler for SQLite. From the repository root, use Bash or Git Bash.
 
 ```bash
-# from repo root
-pnpm --dir web install && pnpm --dir web build
-
-# build native sidecar on this OS
+pnpm --dir web install --frozen-lockfile
+pnpm --dir web build
+pnpm --dir desktop install --frozen-lockfile
 mkdir -p build/desktop
-# Windows:
-#   go build -ldflags "-w -s" -o build/desktop/cilikube.exe ./cmd/server
-# macOS / Linux:
-go build -ldflags "-w -s" -o build/desktop/cilikube ./cmd/server
+CGO_ENABLED=1 go build -trimpath -ldflags "-w -s" -o "build/desktop/cilikube$(go env GOEXE)" ./cmd/server
 
-pnpm --dir desktop install
-node desktop/scripts/prepare-sidecar.mjs
-
-# pick one:
-pnpm --dir desktop pack:win    # Windows only
-pnpm --dir desktop pack:mac    # macOS arm64 only
-pnpm --dir desktop pack:linux  # Linux AppImage only
+# Pick the command for the current OS and CPU.
+pnpm --dir desktop pack:win
+pnpm --dir desktop pack:mac
+pnpm --dir desktop pack:mac:x64
+pnpm --dir desktop pack:linux
 ```
 
-Outputs under `desktop/release/`.
+Each packaging command stages the console, server, authorization model and bundled plugins. Output goes to `desktop/release/`. The [workflow](../.github/workflows/release-desktop.yml) builds native sidecars with revision metadata and runs a disposable login and cluster check. Manual runs only create workflow artifacts. A tag such as `v1.8.0-desktop.1` publishes all five verified packages together with checksums.
 
-## Runtime env (set by Electron)
+## Runtime configuration
 
-| Env | Purpose |
+| Variable | Value set by Electron |
 | --- | --- |
-| `CILIKUBE_DESKTOP=1` | Desktop defaults (loopback, OAuth off) |
+| `CILIKUBE_DESKTOP` | `1` |
 | `CILIKUBE_ADDR` | `127.0.0.1:<port>` |
-| `CILIKUBE_CONFIG` | Config under Electron `userData` |
+| `CILIKUBE_CONFIG` | Configuration under Electron `userData` |
 | `CILIKUBE_WEB_ROOT` | Packaged `resources/web` |
 | `CILIKUBE_CASBIN_MODEL` | Packaged `resources/pkg/auth/model.conf` |
-
-Default first login: `admin` / `12345678` (forced password change on first login).

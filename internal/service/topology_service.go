@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ciliverse/cilikube/pkg/k8s"
 	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -61,14 +62,15 @@ type TopologyGraphResponse struct {
 
 // TopologyTrafficEdge is a weighted edge for Traffic mode.
 type TopologyTrafficEdge struct {
-	Source string  `json:"source"`
-	Target string  `json:"target"`
-	RPS    float64 `json:"rps"`
-	Mode   string  `json:"mode"` // prometheus | synthetic
+	Source string   `json:"source"`
+	Target string   `json:"target"`
+	RPS    *float64 `json:"rps"`
+	Mode   string   `json:"mode"` // prometheus | showcase | unavailable
 }
 
 // TopologyTrafficResponse is returned by GET /api/v1/topology/traffic.
 type TopologyTrafficResponse struct {
+	SampledAt time.Time             `json:"sampledAt"`
 	Namespace string                `json:"namespace"`
 	Mode      string                `json:"mode"`
 	Edges     []TopologyTrafficEdge `json:"edges"`
@@ -94,7 +96,96 @@ func TopologyOptsForHandler(ns, groupBy string, kinds map[string]bool) TopologyB
 	return TopologyBuildOpts{Namespace: ns, GroupBy: groupBy, Kinds: kinds}
 }
 
+func isAllNamespaces(ns string) bool {
+	switch strings.ToLower(strings.TrimSpace(ns)) {
+	case "", "all", "*":
+		return true
+	default:
+		return false
+	}
+}
+
 func (s *TopologyService) BuildGraph(ctx context.Context, cs kubernetes.Interface, opts TopologyBuildOpts) (*TopologyGraphResponse, error) {
+	if isAllNamespaces(opts.Namespace) {
+		if strings.TrimSpace(opts.GroupBy) == "" {
+			opts.GroupBy = "namespace"
+		}
+		return s.buildAllNamespaces(ctx, cs, opts)
+	}
+	return s.buildScopedGraph(ctx, cs, opts)
+}
+
+func (s *TopologyService) buildAllNamespaces(ctx context.Context, cs kubernetes.Interface, opts TopologyBuildOpts) (*TopologyGraphResponse, error) {
+	ctx, cancel := context.WithTimeout(ctx, 25*time.Second)
+	defer cancel()
+
+	listed, err := cs.CoreV1().Namespaces().List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return nil, err
+	}
+	names := make([]string, 0, len(listed.Items))
+	for _, item := range listed.Items {
+		if strings.TrimSpace(item.Name) != "" {
+			names = append(names, item.Name)
+		}
+	}
+	sort.Strings(names)
+
+	if opts.MaxPods <= 0 {
+		opts.MaxPods = 120
+	}
+	if opts.GroupBy != "namespace" {
+		opts.GroupBy = "app"
+	}
+	merged := &TopologyGraphResponse{
+		Namespace: "all",
+		GroupBy:   opts.GroupBy,
+		Nodes:     []TopologyNode{},
+		Edges:     []TopologyEdge{},
+	}
+	remaining := opts.MaxPods
+	const maxNamespaces = 40
+	for i, name := range names {
+		if i >= maxNamespaces || remaining <= 0 {
+			merged.Truncated = true
+			break
+		}
+		sub := opts
+		sub.Namespace = name
+		sub.MaxPods = remaining
+		graph, err := s.buildScopedGraph(ctx, cs, sub)
+		if err != nil {
+			return nil, fmt.Errorf("namespace %s: %w", name, err)
+		}
+		merged.Nodes = append(merged.Nodes, graph.Nodes...)
+		merged.Edges = append(merged.Edges, graph.Edges...)
+		pods := 0
+		for _, node := range graph.Nodes {
+			if node.Kind == "pod" {
+				pods++
+			}
+		}
+		remaining -= pods
+		if graph.Truncated {
+			merged.Truncated = true
+		}
+	}
+	counts := map[string]int{}
+	for _, node := range merged.Nodes {
+		counts[node.Kind]++
+	}
+	kinds := make([]string, 0, len(counts))
+	for kind := range counts {
+		kinds = append(kinds, kind)
+	}
+	sort.Strings(kinds)
+	for _, kind := range kinds {
+		merged.Counts = append(merged.Counts, TopologyKindCount{Kind: kind, Count: counts[kind]})
+	}
+	return merged, nil
+}
+
+func (s *TopologyService) buildScopedGraph(ctx context.Context, cs kubernetes.Interface, opts TopologyBuildOpts) (*TopologyGraphResponse, error) {
 	if opts.GroupBy != "namespace" {
 		opts.GroupBy = "app"
 	}
@@ -102,8 +193,8 @@ func (s *TopologyService) BuildGraph(ctx context.Context, cs kubernetes.Interfac
 		opts.MaxPods = 120
 	}
 	ns := strings.TrimSpace(opts.Namespace)
-	if ns == "" || ns == "all" {
-		return nil, fmt.Errorf("namespace is required (pick a namespace; all-namespaces topology is not supported yet)")
+	if isAllNamespaces(ns) {
+		return nil, fmt.Errorf("namespace is required")
 	}
 
 	ctx, cancel := context.WithTimeout(ctx, topologyProbeTimeout)
@@ -459,153 +550,116 @@ func (s *TopologyService) BuildGraph(ctx context.Context, cs kubernetes.Interfac
 	return out, nil
 }
 
+func (s *TopologyService) ForCluster(id string, manager *k8s.ClusterManager) *TopologyService {
+	return NewTopologyService(s.prom.ForCluster(id, manager))
+}
+
 func (s *TopologyService) BuildTraffic(ctx context.Context, cs kubernetes.Interface, namespace string) (*TopologyTrafficResponse, error) {
 	graph, err := s.BuildGraph(ctx, cs, TopologyBuildOpts{Namespace: namespace, GroupBy: "app"})
 	if err != nil {
 		return nil, err
 	}
-
-	// Default: stable synthetic RPS (hash of edge endpoints) so Traffic mode always has a signal.
-	// When Prometheus is enabled, try rate(http_requests_total[1m]) keyed by service name.
-	mode := "synthetic"
-	byService := map[string]float64{}
-
-	if s.prom != nil {
-		if st, serr := s.prom.GetStatus(ctx); serr == nil && st != nil {
-			promMode, _ := st["mode"].(string)
-			enabled, _ := st["enabled"].(bool)
-			if enabled || promMode == "showcase" {
-				queries := []string{
-					`sum by (service) (rate(http_requests_total{namespace="` + namespace + `"}[1m]))`,
-					`sum by (service) (rate(http_requests_total[1m]))`,
-					`sum by (destination_service_name) (rate(istio_requests_total{reporter="destination",destination_service_namespace="` + namespace + `"}[1m]))`,
-				}
-				for _, q := range queries {
-					res, qerr := s.prom.Query(ctx, q, nil)
-					if qerr != nil || res == nil {
-						continue
-					}
-					parsed := parsePromServiceRates(res.Data)
-					if len(parsed) == 0 {
-						continue
-					}
-					byService = parsed
-					if promMode == "showcase" {
-						mode = "showcase"
-					} else {
-						mode = "prometheus"
-					}
-					break
-				}
-				if mode == "synthetic" && (promMode == "showcase" || strings.Contains(fmt.Sprint(st["url"]), "showcase")) {
-					mode = "showcase"
-				}
-			}
+	now := time.Now().UTC().Truncate(time.Second)
+	out := &TopologyTrafficResponse{Namespace: graph.Namespace, SampledAt: now, Mode: "unavailable", Edges: []TopologyTrafficEdge{}}
+	showcase := s.prom != nil && s.prom.showcasePrometheusActive()
+	rates := map[string]float64{}
+	needed := map[string]bool{}
+	for _, edge := range graph.Edges {
+		if id := trafficService(edge); id != "" {
+			needed[id] = true
 		}
 	}
-
-	out := &TopologyTrafficResponse{Namespace: namespace, Mode: mode, Edges: []TopologyTrafficEdge{}}
-	for _, e := range graph.Edges {
-		if e.Kind != "ingress" && e.Kind != "selector" {
-			continue
+	if !showcase && s.prom != nil && s.prom.Enabled() && len(needed) > 0 {
+		ctx, cancel := context.WithTimeout(ctx, topologyProbeTimeout)
+		defer cancel()
+		// Prefer application counters. Use Istio only for services missing a sample.
+		httpLabels, istioLabels := `service!="",namespace!=""`, `reporter="destination",destination_service_namespace!=""`
+		if !isAllNamespaces(namespace) {
+			httpLabels = fmt.Sprintf(`service!="",namespace=%q`, namespace)
+			istioLabels = fmt.Sprintf(`reporter="destination",destination_service_namespace=%q`, namespace)
 		}
-		rps := rateForEdge(e, byService)
-		edgeMode := mode
-		if rps <= 0 {
-			rps = syntheticRPS(e.Source + e.Target)
-			if mode == "showcase" {
-				rps *= 1.8
+		for _, q := range []string{
+			"sum by (namespace, service) (rate(http_requests_total{" + httpLabels + "}[1m]))",
+			"sum by (destination_service_namespace, destination_service_name) (rate(istio_requests_total{" + istioLabels + "}[1m]))",
+		} {
+			result, err := s.prom.Query(ctx, q, &now)
+			if err != nil || result == nil {
+				continue
 			}
-			if mode == "prometheus" {
-				edgeMode = "synthetic"
+			for id, rate := range parsePromServiceRates(result.Data) {
+				if needed[id] {
+					rates[id] = rate
+					delete(needed, id)
+				}
 			}
-		}
-		out.Edges = append(out.Edges, TopologyTrafficEdge{
-			Source: e.Source, Target: e.Target, RPS: rps, Mode: edgeMode,
-		})
-	}
-	// If Prom was intended but every edge fell back, report synthetic at top level.
-	if mode == "prometheus" {
-		allSynthetic := true
-		for _, e := range out.Edges {
-			if e.Mode == "prometheus" {
-				allSynthetic = false
+			if len(needed) == 0 {
 				break
 			}
 		}
-		if allSynthetic {
-			out.Mode = "synthetic"
+	}
+	for _, e := range graph.Edges {
+		id := trafficService(e)
+		if id == "" {
+			continue
 		}
+		edge := TopologyTrafficEdge{Source: e.Source, Target: e.Target, Mode: "unavailable"}
+		if showcase {
+			rate := syntheticRPS(id)
+			edge.Mode, edge.RPS = "showcase", &rate
+		} else if rate, ok := rates[id]; ok {
+			edge.Mode, edge.RPS = "prometheus", &rate
+		}
+		if edge.RPS != nil {
+			out.Mode = edge.Mode
+		}
+		out.Edges = append(out.Edges, edge)
 	}
 	return out, nil
 }
 
-func rateForEdge(e TopologyEdge, byService map[string]float64) float64 {
-	if len(byService) == 0 {
-		return 0
+// Traffic samples describe a Service total, never an individual Pod or route.
+func trafficService(e TopologyEdge) string {
+	switch e.Kind {
+	case "selector":
+		return e.Source
+	case "ingress":
+		return e.Target
+	default:
+		return ""
 	}
-	for _, id := range []string{e.Source, e.Target} {
-		parts := strings.Split(id, "/")
-		if len(parts) < 3 {
-			continue
-		}
-		kind, name := parts[0], parts[len(parts)-1]
-		if kind != "service" && kind != "ingress" {
-			continue
-		}
-		if v, ok := byService[name]; ok && v > 0 {
-			return v
-		}
-		// destination_service_name sometimes includes ".ns.svc.cluster.local"
-		for k, v := range byService {
-			if v <= 0 {
-				continue
-			}
-			if k == name || strings.HasPrefix(k, name+".") || strings.Contains(k, "/"+name) {
-				return v
-			}
-		}
-	}
-	return 0
 }
 
-// parsePromServiceRates extracts service→rps from a Prometheus instant-query data blob.
 func parsePromServiceRates(raw json.RawMessage) map[string]float64 {
 	out := map[string]float64{}
-	if len(raw) == 0 {
-		return out
-	}
 	var data struct {
-		ResultType string `json:"resultType"`
-		Result     []struct {
+		Result []struct {
 			Metric map[string]string `json:"metric"`
-			Value  []interface{}     `json:"value"`
+			Value  []any             `json:"value"`
 		} `json:"result"`
 	}
 	if err := json.Unmarshal(raw, &data); err != nil {
 		return out
 	}
-	labelKeys := []string{"service", "destination_service_name", "kubernetes_service", "svc", "job"}
 	for _, row := range data.Result {
-		name := ""
-		for _, k := range labelKeys {
-			if v := strings.TrimSpace(row.Metric[k]); v != "" {
-				name = v
-				break
-			}
-		}
+		ns, name := row.Metric["namespace"], row.Metric["service"]
 		if name == "" {
+			ns, name = row.Metric["destination_service_namespace"], row.Metric["destination_service_name"]
+		}
+		if ns == "" || name == "" || len(row.Value) < 2 {
 			continue
 		}
-		if len(row.Value) < 2 {
+		if short, suffix, found := strings.Cut(name, "."); found {
+			if suffix != ns && !strings.HasPrefix(suffix, ns+".svc.") && suffix != ns+".svc" {
+				continue
+			}
+			name = short
+		}
+		value, _ := row.Value[1].(string)
+		rate, err := strconv.ParseFloat(value, 64)
+		if err != nil || rate < 0 || math.IsNaN(rate) || math.IsInf(rate, 0) {
 			continue
 		}
-		vs, _ := row.Value[1].(string)
-		f, err := strconv.ParseFloat(vs, 64)
-		if err != nil || f < 0 {
-			continue
-		}
-		out[name] += math.Round(f*10) / 10
+		out[nodeID("service", ns, name)] = rate
 	}
 	return out
 }

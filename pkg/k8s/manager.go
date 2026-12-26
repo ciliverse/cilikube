@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"fmt"
 	"log"
+	"strings"
 	"sync"
 	"time"
 
@@ -23,6 +24,7 @@ type ClusterInfoResponse struct {
 }
 
 type ClusterManager struct {
+	shared         bool
 	clients        map[string]*Client
 	clientInfo     map[string]store.Cluster
 	nameToID       map[string]string
@@ -36,6 +38,7 @@ type ClusterManager struct {
 
 func NewClusterManager(clusterStore store.ClusterStore, config *configs.Config) (*ClusterManager, error) {
 	manager := &ClusterManager{
+		shared:      config.HighAvailability,
 		clients:     make(map[string]*Client),
 		clientInfo:  make(map[string]store.Cluster),
 		nameToID:    make(map[string]string),
@@ -70,8 +73,6 @@ func NewClusterManager(clusterStore store.ClusterStore, config *configs.Config) 
 		log.Printf("Note: config.yaml lists %d cluster(s) under clusters: — ignored. Add clusters in the UI or import local kubeconfig contexts.", len(config.Clusters))
 	}
 
-	go manager.startStatusUpdater()
-
 	if IsShowcase() {
 		// already set active to demo
 	} else if config.Server.ActiveClusterID != "" {
@@ -87,6 +88,7 @@ func NewClusterManager(clusterStore store.ClusterStore, config *configs.Config) 
 	}
 
 	log.Printf("Cluster manager initialization completed, loaded %d clients. Active cluster ID: '%s'", len(manager.clients), manager.GetActiveClusterID())
+	go manager.startStatusUpdater()
 	return manager, nil
 }
 
@@ -101,7 +103,7 @@ func (cm *ClusterManager) addClientLocked(id, name string, kubeconfigData []byte
 	var client *Client
 	var err error
 	if source == "database" {
-		client, err = NewClientFromContent(kubeconfigData)
+		client, err = clientFromContent(kubeconfigData, !cm.shared)
 	} else if source == "file" {
 		client, err = NewClient(configPath)
 	} else {
@@ -139,8 +141,10 @@ func (cm *ClusterManager) startStatusUpdater() {
 func (cm *ClusterManager) RefreshAllClusterStatus() {
 	cm.lock.RLock()
 	clientsToUpdate := make(map[string]*Client)
+	revisions := make(map[string]time.Time, len(cm.clients))
 	for id, client := range cm.clients {
 		clientsToUpdate[id] = client
+		revisions[id] = cm.clientInfo[id].UpdatedAt
 	}
 	cm.lock.RUnlock()
 
@@ -164,12 +168,22 @@ func (cm *ClusterManager) RefreshAllClusterStatus() {
 				version = serverVersion.GitVersion
 			}
 			cm.lock.Lock()
+			if cm.clients[id] != client {
+				cm.lock.Unlock()
+				return
+			}
 			cachedInfo := cm.statusCache[id]
 			cachedInfo.Status = status
 			cachedInfo.Version = version
 			cm.statusCache[id] = cachedInfo
 			cm.lock.Unlock()
 			if cachedInfo.Source == "database" && cm.store != nil {
+				if repo, ok := cm.store.(interface {
+					UpdateClusterVersion(string, string, time.Time) error
+				}); ok {
+					_ = repo.UpdateClusterVersion(id, version, revisions[id])
+					return
+				}
 				dbCluster, err := cm.store.GetClusterByID(id)
 				if err == nil && dbCluster.Version != version {
 					dbCluster.Version = version
@@ -354,6 +368,11 @@ func (cm *ClusterManager) UpdateDBCluster(id string, req models.UpdateClusterReq
 		cluster.KubeconfigData = kubeconfigBytes
 		kubeconfigUpdated = true
 	}
+	return cm.saveUpdatedClusterLocked(cluster, oldName, kubeconfigUpdated)
+}
+
+func (cm *ClusterManager) saveUpdatedClusterLocked(cluster *store.Cluster, oldName string, kubeconfigUpdated bool) error {
+	id := cluster.ID
 	if err := cm.store.UpdateCluster(cluster); err != nil {
 		return fmt.Errorf("failed to update cluster: %w", err)
 	}
@@ -363,9 +382,18 @@ func (cm *ClusterManager) UpdateDBCluster(id string, req models.UpdateClusterReq
 		cm.nameToID[cluster.Name] = id
 	}
 	if kubeconfigUpdated {
+		cm.stopInformersForCluster(id)
 		delete(cm.clients, id)
 		delete(cm.statusCache, id)
 		cm.addClientLocked(id, cluster.Name, cluster.KubeconfigData, "database", cluster.Environment, "")
+		if cm.activeClientID == id {
+			cm.activeClient = cm.clients[id]
+			if cm.activeClient != nil {
+				cm.startInformersForCluster(id, cm.activeClient)
+			} else {
+				cm.activeClientID = ""
+			}
+		}
 		go cm.RefreshAllClusterStatus()
 	} else if cached, ok := cm.statusCache[id]; ok {
 		cached.Name = cluster.Name
@@ -381,4 +409,33 @@ func (cm *ClusterManager) GetStatusFromCache(id string) (ClusterInfoResponse, bo
 	defer cm.lock.RUnlock()
 	info, ok := cm.statusCache[id]
 	return info, ok
+}
+
+// ProductionTarget applies the stricter of cluster and namespace policy.
+func (cm *ClusterManager) ProductionTarget(id, namespace string) (bool, error) {
+	prod := func(v string) bool {
+		v = strings.ToLower(strings.TrimSpace(v))
+		return v == "production" || v == "prod"
+	}
+	info, ok := cm.GetStatusFromCache(id)
+	if !ok {
+		return false, fmt.Errorf("unknown cluster")
+	}
+	if prod(info.Environment) {
+		return true, nil
+	}
+	envStore, ok := cm.store.(store.EnvironmentStore)
+	if !ok {
+		return false, fmt.Errorf("missing environment store")
+	}
+	envs, err := envStore.ListEnvironments()
+	if err != nil {
+		return false, err
+	}
+	for _, env := range envs {
+		if env.ClusterID == id && env.Namespace == namespace && prod(env.Purpose) {
+			return true, nil
+		}
+	}
+	return false, nil
 }

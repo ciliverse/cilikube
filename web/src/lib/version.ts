@@ -1,11 +1,10 @@
-/** App release — keep in sync with repo root `VERSION`. */
-export const APP_VERSION = '1.7.0'
+import { version } from '../../package.json'
 
+export const APP_VERSION = version
 export const APP_REPO_URL = 'https://github.com/ciliverse/cilikube'
 
 /** Display form: always `vX.Y.Z`. */
 export function formatAppVersion(v: string = APP_VERSION): string {
-  const t = v.trim()
-  if (!t) return 'v1.7.0'
+  const t = v.trim() || APP_VERSION
   return t.startsWith('v') ? t : `v${t}`
 }

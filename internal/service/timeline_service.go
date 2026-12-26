@@ -12,9 +12,9 @@ import (
 	"github.com/ciliverse/cilikube/internal/store"
 	"github.com/ciliverse/cilikube/pkg/database"
 	"github.com/ciliverse/cilikube/pkg/k8s"
+	"gorm.io/gorm"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
-	"gorm.io/gorm"
 )
 
 const (
@@ -33,27 +33,26 @@ type timelineCacheEntry struct {
 
 // TimelineService samples resource health and builds the Timeline API payload.
 type TimelineService struct {
-	cm     *k8s.ClusterManager
-	events *EventService
-	db     *gorm.DB
+	coordinator *store.Coordinator
+	cm          *k8s.ClusterManager
+	db          *gorm.DB
 
 	mu    sync.Mutex
 	cache map[string]timelineCacheEntry // key: cluster|ns|kind|name
 
-	lastOK   map[string]time.Time
-	lastErr  map[string]string
-	started  bool
-	stopCh   chan struct{}
+	lastOK  map[string]time.Time
+	lastErr map[string]string
+	started bool
+	stopCh  chan struct{}
 }
 
-func NewTimelineService(cm *k8s.ClusterManager, events *EventService) *TimelineService {
+func NewTimelineService(cm *k8s.ClusterManager) *TimelineService {
 	s := &TimelineService{
-		cm:     cm,
-		events: events,
-		cache:  map[string]timelineCacheEntry{},
-		lastOK: map[string]time.Time{},
+		cm:      cm,
+		cache:   map[string]timelineCacheEntry{},
+		lastOK:  map[string]time.Time{},
 		lastErr: map[string]string{},
-		stopCh: make(chan struct{}),
+		stopCh:  make(chan struct{}),
 	}
 	if db, err := database.GetDB(); err == nil && db != nil {
 		s.db = db
@@ -106,6 +105,9 @@ func (s *TimelineService) loop() {
 }
 
 func (s *TimelineService) prune() {
+	if !s.coordinator.Due(context.Background(), "timeline-cleanup", 55*time.Minute) {
+		return
+	}
 	if s.db == nil {
 		return
 	}
@@ -131,6 +133,9 @@ type liveResource struct {
 }
 
 func (s *TimelineService) scanAll() {
+	if !s.coordinator.Due(context.Background(), "timeline", 14*time.Second) {
+		return
+	}
 	if s.cm == nil || s.db == nil {
 		return
 	}
@@ -139,44 +144,71 @@ func (s *TimelineService) scanAll() {
 		return
 	}
 	clients := s.cm.SnapshotClients()
+	var wg sync.WaitGroup
+	var writer sync.Mutex // serialize SQLite writes while remote reads run in parallel
+	slots := make(chan struct{}, 4)
+	defer wg.Wait()
 	for id, client := range clients {
 		if client == nil || client.Clientset == nil {
 			continue
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
-		resources, err := listTimelineResources(ctx, client.Clientset, "")
-		cancel()
-		if err != nil {
+		select {
+		case <-s.stopCh:
+			return
+		case slots <- struct{}{}:
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			defer func() { <-slots }()
+			ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+			resources, err := listTimelineResources(ctx, client.Clientset, "", nil)
+			cancel()
+			if err != nil {
+				s.mu.Lock()
+				s.lastErr[id] = err.Error()
+				s.mu.Unlock()
+				return
+			}
+			now := time.Now().UTC()
+			pending := make([]store.TimelineStatusSample, 0)
+			for _, r := range resources {
+				if row, ok := s.maybeWrite(id, r, now); ok {
+					pending = append(pending, row)
+				}
+			}
+			writer.Lock()
+			s.flushSamples(pending)
+			writer.Unlock()
 			s.mu.Lock()
-			s.lastErr[id] = err.Error()
+			s.lastOK[id] = now
+			delete(s.lastErr, id)
 			s.mu.Unlock()
-			continue
-		}
-		now := time.Now().UTC()
-		for _, r := range resources {
-			s.maybeWrite(id, r, now)
-		}
-		s.mu.Lock()
-		s.lastOK[id] = now
-		delete(s.lastErr, id)
-		s.mu.Unlock()
+		}()
 	}
 }
 
-func (s *TimelineService) maybeWrite(clusterID string, r liveResource, now time.Time) {
+func timelineChanged(prev timelineCacheEntry, seen bool, status, reason string) bool {
+	if !seen {
+		return true
+	}
+	return prev.Status != status || prev.Reason != reason
+}
+
+// maybeWrite records a sample only when the resource is new or its status changed.
+func (s *TimelineService) maybeWrite(clusterID string, r liveResource, now time.Time) (store.TimelineStatusSample, bool) {
 	key := cacheKey(clusterID, r.Namespace, r.Kind, r.Name)
 	s.mu.Lock()
-	prev, ok := s.cache[key]
-	write := !ok || prev.Status != r.Status || prev.Reason != r.Reason ||
-		now.Sub(prev.SampledAt) >= time.Duration(timelineHeartbeatSeconds)*time.Second
+	prev, seen := s.cache[key]
+	write := timelineChanged(prev, seen, r.Status, r.Reason)
 	if write {
 		s.cache[key] = timelineCacheEntry{Status: r.Status, Reason: r.Reason, SampledAt: now}
 	}
 	s.mu.Unlock()
 	if !write {
-		return
+		return store.TimelineStatusSample{}, false
 	}
-	row := store.TimelineStatusSample{
+	return store.TimelineStatusSample{
 		ClusterID: clusterID,
 		Namespace: r.Namespace,
 		Kind:      r.Kind,
@@ -186,8 +218,14 @@ func (s *TimelineService) maybeWrite(clusterID string, r liveResource, now time.
 		Status:    r.Status,
 		Reason:    r.Reason,
 		SampledAt: now,
+	}, true
+}
+
+func (s *TimelineService) flushSamples(rows []store.TimelineStatusSample) {
+	if s == nil || s.db == nil || len(rows) == 0 {
+		return
 	}
-	if err := s.db.Create(&row).Error; err != nil {
+	if err := s.db.CreateInBatches(rows, 200).Error; err != nil {
 		log.Printf("timeline sample write: %v", err)
 	}
 }
@@ -201,9 +239,13 @@ func (s *TimelineService) seedShowcase() {
 		k8s.ShowcaseStagingClusterID,
 	} {
 		s.ensureShowcaseTimelineHistory(clusterID, now)
+		pending := make([]store.TimelineStatusSample, 0)
 		for _, r := range showcaseTimelineLive(clusterID, now) {
-			s.maybeWrite(clusterID, r, now)
+			if row, ok := s.maybeWrite(clusterID, r, now); ok {
+				pending = append(pending, row)
+			}
 		}
+		s.flushSamples(pending)
 		s.mu.Lock()
 		s.lastOK[clusterID] = now
 		s.mu.Unlock()
@@ -344,7 +386,7 @@ func showcaseTimelineAt(clusterID string, at time.Time) []liveResource {
 	return out
 }
 
-func listTimelineResources(ctx context.Context, cs kubernetes.Interface, namespace string) ([]liveResource, error) {
+func listTimelineResources(ctx context.Context, cs kubernetes.Interface, namespace string, coverage *TimelineCoverage) ([]liveResource, error) {
 	ns := namespace
 	out := make([]liveResource, 0, 256)
 
@@ -436,6 +478,9 @@ func listTimelineResources(ctx context.Context, cs kubernetes.Interface, namespa
 	if err != nil {
 		return nil, err
 	}
+	if coverage != nil {
+		coverage.PodsTruncated = pods.Continue != ""
+	}
 	for i := range pods.Items {
 		p := &pods.Items[i]
 		st, reason := ClassifyPodStatus(p)
@@ -467,15 +512,15 @@ type TimelineEventMarker struct {
 }
 
 type TimelineRow struct {
-	Kind        string                 `json:"kind"`
-	Namespace   string                 `json:"namespace"`
-	Name        string                 `json:"name"`
-	UID         string                 `json:"uid,omitempty"`
-	AppGroup    string                 `json:"appGroup"`
-	Href        string                 `json:"href"`
-	Segments    []TimelineSegment      `json:"segments"`
-	Events      []TimelineEventMarker  `json:"events"`
-	EventBadges map[string]int         `json:"eventBadges"`
+	Kind        string                `json:"kind"`
+	Namespace   string                `json:"namespace"`
+	Name        string                `json:"name"`
+	UID         string                `json:"uid,omitempty"`
+	AppGroup    string                `json:"appGroup"`
+	Href        string                `json:"href"`
+	Segments    []TimelineSegment     `json:"segments"`
+	Events      []TimelineEventMarker `json:"events"`
+	EventBadges map[string]int        `json:"eventBadges"`
 }
 
 type TimelineGroup struct {
@@ -484,14 +529,22 @@ type TimelineGroup struct {
 }
 
 type TimelineSamplingInfo struct {
-	Enabled           bool `json:"enabled"`
-	HeartbeatSeconds  int  `json:"heartbeatSeconds"`
-	RetentionDays     int  `json:"retentionDays"`
-	Provisional       bool `json:"provisional"`
-	ScanSeconds       int  `json:"scanSeconds"`
+	Enabled          bool `json:"enabled"`
+	HeartbeatSeconds int  `json:"heartbeatSeconds"`
+	RetentionDays    int  `json:"retentionDays"`
+	Provisional      bool `json:"provisional"`
+	ScanSeconds      int  `json:"scanSeconds"`
+}
+
+type TimelineCoverage struct {
+	PodsTruncated     bool      `json:"podsTruncated"`
+	EventsTruncated   bool      `json:"eventsTruncated"`
+	EventsUnavailable bool      `json:"eventsUnavailable"`
+	CollectedAt       time.Time `json:"collectedAt"`
 }
 
 type TimelineResponse struct {
+	Coverage  TimelineCoverage     `json:"coverage"`
 	ClusterID string               `json:"clusterId"`
 	From      time.Time            `json:"from"`
 	To        time.Time            `json:"to"`
@@ -533,11 +586,11 @@ func (s *TimelineService) Meta(clusterID string) *TimelineMetaResponse {
 		return out
 	}
 	s.mu.Lock()
-	for k, v := range s.lastOK {
-		out.LastOK[k] = v.UTC().Format(time.RFC3339)
+	if v, ok := s.lastOK[clusterID]; ok {
+		out.LastOK[clusterID] = v.UTC().Format(time.RFC3339)
 	}
-	for k, v := range s.lastErr {
-		out.LastError[k] = v
+	if v, ok := s.lastErr[clusterID]; ok {
+		out.LastError[clusterID] = v
 	}
 	s.mu.Unlock()
 	if s.db != nil {
@@ -548,6 +601,45 @@ func (s *TimelineService) Meta(clusterID string) *TimelineMetaResponse {
 		_ = q.Count(&out.SampleCount).Error
 	}
 	return out
+}
+
+// loadStatusSamples returns samples inside the window plus the latest sample
+// at or before the start, so a bar can begin with the real status after heartbeats
+// stopped being stored.
+func (s *TimelineService) loadStatusSamples(clusterID, namespace string, from, to time.Time) ([]store.TimelineStatusSample, error) {
+	var inRange []store.TimelineStatusSample
+	q := s.db.Where("cluster_id = ? AND sampled_at >= ? AND sampled_at <= ?", clusterID, from, to)
+	if namespace != "" {
+		q = q.Where("namespace = ?", namespace)
+	}
+	if err := q.Order("sampled_at asc").Find(&inRange).Error; err != nil {
+		return nil, err
+	}
+
+	lookback := from.Add(-time.Duration(timelineRetentionDays) * 24 * time.Hour)
+	args := []any{clusterID, from, lookback}
+	nsSQL := ""
+	if namespace != "" {
+		nsSQL = " AND namespace = ?"
+		args = append(args, namespace)
+	}
+	var edges []store.TimelineStatusSample
+	err := s.db.Raw(`
+SELECT id, cluster_id, namespace, kind, name, uid, app_group, status, reason, sampled_at
+FROM (
+  SELECT id, cluster_id, namespace, kind, name, uid, app_group, status, reason, sampled_at,
+         ROW_NUMBER() OVER (PARTITION BY namespace, kind, name ORDER BY sampled_at DESC) AS rn
+  FROM timeline_status_samples
+  WHERE cluster_id = ? AND sampled_at < ? AND sampled_at >= ?`+nsSQL+`
+) edge
+WHERE rn = 1
+`, args...).Scan(&edges).Error
+	if err != nil {
+		return nil, err
+	}
+	rows := append(edges, inRange...)
+	sort.Slice(rows, func(i, j int) bool { return rows[i].SampledAt.Before(rows[j].SampledAt) })
+	return rows, nil
 }
 
 func (s *TimelineService) Build(ctx context.Context, cs kubernetes.Interface, q TimelineQuery) (*TimelineResponse, error) {
@@ -561,7 +653,8 @@ func (s *TimelineService) Build(ctx context.Context, cs kubernetes.Interface, q 
 		q.GroupBy = "app"
 	}
 
-	live, err := listTimelineResources(ctx, cs, q.Namespace)
+	var coverage TimelineCoverage
+	live, err := listTimelineResources(ctx, cs, q.Namespace, &coverage)
 	if err != nil {
 		return nil, err
 	}
@@ -570,12 +663,10 @@ func (s *TimelineService) Build(ctx context.Context, cs kubernetes.Interface, q 
 	samplesByKey := map[string][]store.TimelineStatusSample{}
 	provisional := true
 	if s != nil && s.db != nil && q.ClusterID != "" {
-		var rows []store.TimelineStatusSample
-		dbq := s.db.Where("cluster_id = ? AND sampled_at >= ? AND sampled_at <= ?", q.ClusterID, q.From.Add(-timelineHeartbeatSeconds*time.Second), q.To)
-		if q.Namespace != "" {
-			dbq = dbq.Where("namespace = ?", q.Namespace)
-		}
-		if err := dbq.Order("sampled_at asc").Find(&rows).Error; err == nil && len(rows) > 0 {
+		rows, err := s.loadStatusSamples(q.ClusterID, q.Namespace, q.From, q.To)
+		if err != nil {
+			log.Printf("timeline samples: %v", err)
+		} else if len(rows) > 0 {
 			provisional = false
 			for _, row := range rows {
 				k := cacheKey(q.ClusterID, row.Namespace, row.Kind, row.Name)
@@ -584,7 +675,8 @@ func (s *TimelineService) Build(ctx context.Context, cs kubernetes.Interface, q 
 		}
 	}
 
-	events := s.loadEvents(ctx, cs, q)
+	events := s.loadEvents(ctx, cs, q, &coverage)
+	coverage.CollectedAt = time.Now().UTC()
 
 	rowsOut := make([]TimelineRow, 0, len(live))
 	for _, r := range live {
@@ -609,6 +701,7 @@ func (s *TimelineService) Build(ctx context.Context, cs kubernetes.Interface, q 
 
 	groups := groupRows(rowsOut, q.GroupBy)
 	return &TimelineResponse{
+		Coverage:  coverage,
 		ClusterID: q.ClusterID,
 		From:      q.From,
 		To:        q.To,
@@ -684,23 +777,16 @@ func buildSegments(samples []store.TimelineStatusSample, live liveResource, from
 	return segs
 }
 
-func (s *TimelineService) loadEvents(ctx context.Context, cs kubernetes.Interface, q TimelineQuery) []models.ClusterEvent {
+func (s *TimelineService) loadEvents(ctx context.Context, cs kubernetes.Interface, q TimelineQuery, coverage *TimelineCoverage) []models.ClusterEvent {
 	if cs == nil {
 		return nil
 	}
 	list, err := cs.CoreV1().Events(q.Namespace).List(ctx, metav1.ListOptions{Limit: timelineMaxEvents})
 	if err != nil {
-		// Fallback to EventService (active cluster) if direct list fails.
-		if s != nil && s.events != nil {
-			resp, e2 := s.events.ListEvents(models.EventListRequest{
-				Namespace: q.Namespace, Limit: timelineMaxEvents, Since: q.From.Format(time.RFC3339),
-			})
-			if e2 == nil && resp != nil {
-				return resp.Events
-			}
-		}
+		coverage.EventsUnavailable = true
 		return nil
 	}
+	coverage.EventsTruncated = list.Continue != ""
 	out := make([]models.ClusterEvent, 0, len(list.Items))
 	for i := range list.Items {
 		ce := models.ConvertK8sEventToClusterEvent(&list.Items[i])

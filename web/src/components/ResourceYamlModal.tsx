@@ -1,21 +1,23 @@
-import { useEffect, useMemo, useState } from 'react'
+import { ChangePreview } from '@/components/ChangePreview'
+import { useTranslation } from 'react-i18next'
+import { useEffect, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { dump as yamlDump, load as yamlLoad } from 'js-yaml'
-import { Pencil, Save, Trash2, X } from 'lucide-react'
+import { GitOpsNotice } from '@/components/GitOpsNotice'
+import { useYamlEditor } from '@/components/useYamlEditor'
+import { Pencil, Save, X } from 'lucide-react'
 import {
-  deleteClusterScopedResource,
-  deleteNamespacedResource,
   getClusterScopedResource,
   getNamespacedResource,
   metaName,
   metaNamespace,
-  updateClusterScopedResource,
-  updateNamespacedResource,
 } from '@/api/resources'
 import { useAuth } from '@/store/auth'
 import { useCluster } from '@/store/cluster'
 import { Button, Modal } from '@/components/ui'
-import { ConfirmDialog } from '@/components/ConfirmDialog'
+import { ResourceDeleteButton } from '@/components/ResourceDeleteButton'
+import { ResourceQueryNotice } from '@/components/ResourceQueryNotice'
+import { RetainedYaml } from '@/components/RetainedYaml'
+import { accessDenied } from '@/lib/api'
 
 type Props = {
   open: boolean
@@ -25,38 +27,25 @@ type Props = {
   onClose: () => void
 }
 
-function toYaml(obj: any): string {
-  if (!obj) return ''
-  try {
-    const clone = structuredClone(obj)
-    if (clone.metadata) {
-      delete clone.metadata.managedFields
-    }
-    return yamlDump(clone, { lineWidth: 120, noRefs: true })
-  } catch {
-    return JSON.stringify(obj, null, 2)
-  }
-}
-
 export function ResourceYamlModal({ open, resource, item, namespaced = true, onClose }: Props) {
+  const { t } = useTranslation()
   const { clusterId } = useCluster()
-  const { canMutate, canDelete, checkPermission } = useAuth()
+  const { canMutate, checkPermission } = useAuth()
   const queryClient = useQueryClient()
   const [err, setErr] = useState('')
-  const [editing, setEditing] = useState(false)
-  const [draft, setDraft] = useState('')
   const [busy, setBusy] = useState(false)
-  const [confirmDelete, setConfirmDelete] = useState(false)
-  const [confirmApply, setConfirmApply] = useState(false)
 
   const namespace = metaNamespace(item)
   const name = metaName(item)
   const canWrite = canMutate(resource)
-  const canRemove = canDelete(resource)
   const canRead = checkPermission(resource, 'read')
+  const expectedUid = item?.metadata?.uid
 
   const detailQ = useQuery({
-    queryKey: ['resource-detail', clusterId, resource, namespace, name],
+    queryKey: ['resource-detail', clusterId, resource, namespace, name, open && expectedUid],
+    refetchOnMount: 'always',
+    retry: false,
+    gcTime: 0,
     queryFn: () =>
       namespaced
         ? getNamespacedResource(namespace, resource, name)
@@ -64,88 +53,48 @@ export function ResourceYamlModal({ open, resource, item, namespaced = true, onC
     enabled: open && canRead && Boolean(name && name !== '-'),
   })
 
-  const yamlText = useMemo(() => toYaml(detailQ.data || item), [detailQ.data, item])
+  const current = detailQ.isFetchedAfterMount && detailQ.isSuccess &&
+    (!expectedUid || detailQ.data?.metadata?.uid === expectedUid)
+  const { editing, draft, setDraft, beginEdit, cancelEdit, saveYaml, preview, closePreview, yamlText, approvalView, conflictView, canApply } =
+    useYamlEditor({ clusterId, name, resource, namespace: namespaced ? namespace : undefined, open, live: current ? detailQ.data : undefined, refresh: detailQ.refetch })
 
   useEffect(() => {
     if (open) {
-      setEditing(false)
       setErr('')
-      setDraft(yamlText)
-      setConfirmDelete(false)
-      setConfirmApply(false)
     }
-  }, [open, name, resource])
+  }, [open, clusterId, namespace, name, resource])
 
-  useEffect(() => {
-    if (!editing) setDraft(yamlText)
-  }, [yamlText, editing])
-
-  const applyYaml = async () => {
+  const applyYaml = async (dry: boolean) => {
     setBusy(true)
     setErr('')
     try {
-      const parsed = yamlLoad(draft) as any
-      if (!parsed || typeof parsed !== 'object') throw new Error('YAML must be an object')
-      const parsedName = parsed?.metadata?.name
-      if (parsedName && parsedName !== name) {
-        throw new Error(`metadata.name must remain "${name}"`)
-      }
-      if (namespaced) {
-        const parsedNs = parsed?.metadata?.namespace
-        if (parsedNs && parsedNs !== namespace) {
-          throw new Error(`metadata.namespace must remain "${namespace}"`)
-        }
-      }
-      // Keep server resourceVersion for optimistic concurrency
-      const live = detailQ.data || item
-      if (live?.metadata?.resourceVersion) {
-        parsed.metadata = parsed.metadata || {}
-        parsed.metadata.resourceVersion = live.metadata.resourceVersion
-        parsed.metadata.name = name
-        if (namespaced) parsed.metadata.namespace = namespace
-      }
-      if (namespaced) await updateNamespacedResource(namespace, resource, name, parsed)
-      else await updateClusterScopedResource(resource, name, parsed)
-      await detailQ.refetch()
-      void queryClient.invalidateQueries({ queryKey: [resource] })
-      setEditing(false)
-      setConfirmApply(false)
+      if (await saveYaml(dry)) void queryClient.invalidateQueries({ queryKey: [resource] })
     } catch (e: any) {
-      setErr(e?.message || 'Apply failed')
-      setConfirmApply(false)
+      setErr(e?.message || t('resourcePages.common.operationFailed'))
     } finally {
       setBusy(false)
     }
   }
 
-  const handleDelete = async () => {
-    setBusy(true)
-    setErr('')
-    try {
-      if (namespaced) await deleteNamespacedResource(namespace, resource, name)
-      else await deleteClusterScopedResource(resource, name)
-      void queryClient.invalidateQueries({ queryKey: [resource] })
-      setConfirmDelete(false)
-      onClose()
-    } catch (e: any) {
-      setErr(e?.message || 'Delete failed')
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  if (open && !canRead) {
-    return (
-      <Modal open={open} title={name} subtitle={resource} onClose={onClose}>
-        <div className="px-5 py-8 text-sm text-warn">You do not have permission to view this resource.</div>
-      </Modal>
-    )
-  }
+  const notice = !canRead ? <p role="alert" className="p-4 text-sm text-warn">{t('resourceList.forbidden')}</p>
+    : detailQ.isError ? <ResourceQueryNotice query={detailQ} hideStale />
+    : !current && detailQ.isFetchedAfterMount ? <p role="alert" className="p-4 text-sm text-warn">{t('resourceList.replaced')}</p>
+    : <p role="status" className="p-4 text-sm">{t('common.loading')}</p>
+  if (open && (!canRead || !current)) return (
+    <Modal open escapeClose={!editing && !busy} title={name} subtitle={resource} onClose={onClose}>
+      {notice}
+      {canRead && !accessDenied(detailQ.error) && editing && <>
+        {conflictView}
+        <RetainedYaml draft={draft} cancel={cancelEdit} />
+      </>}
+    </Modal>
+  )
 
   return (
     <>
       <Modal
         open={open}
+        escapeClose={!busy && !editing}
         wide
         title={name}
         subtitle={namespaced ? `${namespace} · ${resource}` : resource}
@@ -158,7 +107,7 @@ export function ResourceYamlModal({ open, resource, item, namespaced = true, onC
             type="button"
             onClick={() => void navigator.clipboard.writeText(editing ? draft : yamlText)}
           >
-            Copy
+            {t('common.copy')}
           </Button>
           {canWrite ? (
             editing ? (
@@ -169,23 +118,22 @@ export function ResourceYamlModal({ open, resource, item, namespaced = true, onC
                   type="button"
                   disabled={busy}
                   onClick={() => {
-                    setEditing(false)
-                    setDraft(yamlText)
+                    cancelEdit()
                     setErr('')
                   }}
                 >
                   <X className="h-3.5 w-3.5" />
-                  Cancel edit
+                  {t('resourceList.cancelEdit')}
                 </Button>
                 <Button
                   variant="primary"
                   className="px-3 py-1.5 text-xs"
                   type="button"
-                  disabled={busy || draft === yamlText}
-                  onClick={() => setConfirmApply(true)}
+                  disabled={busy || !current || !canApply}
+                  onClick={() => void applyYaml(true)}
                 >
                   <Save className="h-3.5 w-3.5" />
-                  Apply
+                  {t('release.preview')}
                 </Button>
               </>
             ) : (
@@ -193,80 +141,43 @@ export function ResourceYamlModal({ open, resource, item, namespaced = true, onC
                 variant="outline"
                 className="px-3 py-1.5 text-xs"
                 type="button"
-                onClick={() => setEditing(true)}
+                disabled={!detailQ.isSuccess || busy}
+                onClick={() => { setErr(''); beginEdit() }}
               >
                 <Pencil className="h-3.5 w-3.5" />
-                Edit
+                {t('common.edit')}
               </Button>
             )
           ) : null}
-          {canRemove ? (
-            <Button
-              variant="danger"
-              className="px-3 py-1.5 text-xs"
-              type="button"
-              disabled={busy}
-              onClick={() => setConfirmDelete(true)}
-            >
-              <Trash2 className="h-3.5 w-3.5" />
-              Delete
-            </Button>
-          ) : null}
+          <ResourceDeleteButton resource={resource} name={name} namespace={namespaced ? namespace : undefined}
+            metadata={detailQ.data?.metadata} disabled={busy || editing} onError={setErr}
+            refresh={detailQ.refetch} onDeleted={onClose} />
         </div>
         {err ? (
-          <div className="border-b border-danger/30 bg-danger/10 px-4 py-2 text-sm text-danger">{err}</div>
+          <div role="alert" className="border-b border-danger/30 bg-danger/10 px-4 py-2 text-sm text-danger">{err}</div>
         ) : null}
+        {current && <GitOpsNotice object={detailQ.data} />}
+        {approvalView}
+        {conflictView}
         {editing ? (
           <textarea
+            autoFocus
+            aria-label="YAML"
             className="m-0 h-[min(62vh,55dvh)] min-h-[220px] w-full resize-none border-0 term-surface px-3 py-3 font-mono text-[12px] leading-5 outline-none sm:h-[62vh] sm:min-h-[360px] sm:px-4"
+            disabled={busy}
             value={draft}
             spellCheck={false}
             onChange={(e) => setDraft(e.target.value)}
           />
         ) : (
           <pre className="m-0 h-[min(62vh,55dvh)] min-h-[220px] overflow-auto term-surface px-3 py-3 font-mono text-[12px] leading-5 whitespace-pre sm:h-[62vh] sm:min-h-[360px] sm:px-4">
-            {detailQ.isLoading ? '# loading…' : yamlText || '# empty'}
+            {yamlText}
           </pre>
         )}
       </Modal>
 
-      <ConfirmDialog
-        open={confirmDelete}
-        title="Delete resource"
-        confirmText={name}
-        confirmLabel="Delete permanently"
-        busy={busy}
-        description={
-          <span>
-            This will permanently delete{' '}
-            <span className="font-semibold text-text">
-              {namespaced ? `${namespace}/${name}` : name}
-            </span>{' '}
-            ({resource}). This action cannot be undone from the UI.
-          </span>
-        }
-        onClose={() => setConfirmDelete(false)}
-        onConfirm={handleDelete}
-      />
-
-      <ConfirmDialog
-        open={confirmApply}
-        title="Apply YAML"
-        danger={false}
-        confirmLabel="Apply changes"
-        busy={busy}
-        description={
-          <span>
-            Apply edited YAML to{' '}
-            <span className="font-semibold text-text">
-              {namespaced ? `${namespace}/${name}` : name}
-            </span>
-            ? Invalid fields may be rejected by the API server.
-          </span>
-        }
-        onClose={() => setConfirmApply(false)}
-        onConfirm={applyYaml}
-      />
+      <ChangePreview result={canWrite && current ? preview : undefined} target={[clusterId, namespaced ? namespace : undefined, resource, name].filter(Boolean).join(' / ')}
+        busy={busy} onClose={closePreview} onConfirm={() => void applyYaml(false)} />
     </>
   )
 }

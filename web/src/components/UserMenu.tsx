@@ -4,6 +4,7 @@ import { Link } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import {
   ChevronDown,
+  Info,
   Languages,
   LayoutList,
   LogOut,
@@ -13,35 +14,31 @@ import {
   UserRound,
 } from 'lucide-react'
 import { useAuth } from '@/store/auth'
-import { NavCustomizer } from './NavCustomizer'
-import type { NavGroup } from '@/nav/definitions'
-import type { NavPrefs } from '@/nav/prefs'
 import { useTheme } from '@/theme/useTheme'
 import { useFont } from '@/theme/useFont'
 import { switchTheme } from '@/theme/switchTheme'
 import { setStoredLang, type AppLang } from '@/i18n'
+import { formatAppVersion } from '@/lib/version'
 import { cn } from '@/lib/utils'
 
-const MENU_MIN_W = 220
+const MENU_MIN_W = 252
 
 export function UserMenu({
   primaryRole,
   isViewerOnly,
-  navGroups,
-  navPrefs,
+  onCustomize,
+  onAbout,
 }: {
   primaryRole: string
   isViewerOnly: boolean
-  /** Menus this user may see, for the sidebar customizer. */
-  navGroups: NavGroup[]
-  navPrefs: NavPrefs
+  onCustomize: () => void
+  onAbout: () => void
 }) {
   const { t, i18n } = useTranslation()
   const { user, logout, isAdmin } = useAuth()
-  const { themeId, themes } = useTheme()
+  const { theme, themeId, themes } = useTheme()
   const { fontId, fonts, setFont } = useFont()
   const [open, setOpen] = useState(false)
-  const [navCustomizerOpen, setNavCustomizerOpen] = useState(false)
   const [menuPos, setMenuPos] = useState<{ top: number; left: number; maxHeight: number } | null>(
     null,
   )
@@ -54,7 +51,7 @@ export function UserMenu({
     const rect = el.getBoundingClientRect()
     const menuW = Math.min(MENU_MIN_W, window.innerWidth - 16)
     const gap = 6
-    const estimatedH = Math.min(28 * 16, window.innerHeight * 0.7)
+    const estimatedH = Math.min(40 * 16, window.innerHeight * 0.7)
     const spaceBelow = window.innerHeight - rect.bottom - gap - 8
     const placeBelow = spaceBelow >= Math.min(estimatedH, 220) || spaceBelow >= rect.top
     const maxHeight = Math.max(160, placeBelow ? spaceBelow : rect.top - gap - 8)
@@ -117,7 +114,7 @@ export function UserMenu({
         left: menuPos.left,
         zIndex: 'var(--z-user-menu)',
         width: Math.min(MENU_MIN_W, window.innerWidth - 16),
-        maxHeight: Math.min(menuPos.maxHeight, 28 * 16),
+        maxHeight: menuPos.maxHeight,
       }
     : undefined
 
@@ -126,14 +123,16 @@ export function UserMenu({
       <button
         ref={triggerRef}
         type="button"
-        className="flex h-9 items-center gap-1.5 rounded border border-transparent px-1.5 text-xs text-text-dim transition hover:border-line hover:bg-mist hover:text-text sm:h-auto sm:gap-2 sm:px-2 sm:py-1"
+        className="app-account"
         aria-haspopup="menu"
         aria-expanded={open}
         aria-label={user?.username || 'operator'}
         onClick={() => setOpen((v) => !v)}
       >
-        <UserRound className="h-4 w-4 shrink-0 text-cyan sm:hidden" />
-        <span className="hidden max-w-[8rem] truncate text-text sm:inline">
+        <span className="app-avatar" aria-hidden>
+          {Array.from(user?.username || 'operator')[0].toUpperCase()}
+        </span>
+        <span className="hidden max-w-[8rem] truncate text-text lg:inline">
           {user?.username || 'operator'}
         </span>
         {isViewerOnly ? (
@@ -141,7 +140,7 @@ export function UserMenu({
             {t('common.readOnly')}
           </span>
         ) : null}
-        <ChevronDown className={cn('h-3.5 w-3.5 transition', open && 'rotate-180 text-cyan')} />
+        <ChevronDown className={cn('h-3.5 w-3.5 transition hidden lg:block', open && 'rotate-180 text-cyan')} />
       </button>
 
       {open && menuPos
@@ -150,9 +149,9 @@ export function UserMenu({
               ref={menuRef}
               role="menu"
               style={menuStyle}
-              className="overflow-y-auto overscroll-contain rounded border border-line bg-panel-solid py-1 shadow-[0_8px_28px_rgba(0,0,0,0.45)]"
+              className="app-user-menu overflow-y-auto overscroll-contain rounded-xl border border-line bg-panel-solid p-1.5"
             >
-              <div className="border-b border-line px-3 py-2 sm:hidden">
+              <div className="border-b border-line px-3 py-2">
                 <div className="truncate text-[12px] font-semibold text-text">
                   {user?.username || 'operator'}
                 </div>
@@ -176,11 +175,24 @@ export function UserMenu({
                 className="flex min-h-11 w-full items-center gap-2 px-3 py-2.5 text-left text-[13px] text-text hover:bg-mist sm:min-h-0 sm:py-2 sm:text-[12px]"
                 onClick={() => {
                   setOpen(false)
-                  setNavCustomizerOpen(true)
+                  onCustomize()
                 }}
               >
                 <LayoutList className="h-3.5 w-3.5 text-cyan" />
                 {t('navCustomizer.title')}
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                className="flex min-h-11 w-full items-center gap-2 px-3 py-2.5 text-left text-[13px] text-text hover:bg-mist sm:min-h-0 sm:py-2 sm:text-[12px]"
+                onClick={() => {
+                  setOpen(false)
+                  onAbout()
+                }}
+              >
+                <Info className="h-3.5 w-3.5 text-cyan" />
+                {t('about.title')}
+                <span className="ml-auto text-xs text-text-dim">{formatAppVersion()}</span>
               </button>
               {isAdmin ? (
                 <Link
@@ -232,6 +244,7 @@ export function UserMenu({
               <div className="flex items-center gap-2 px-3 pt-2 text-[10px] tracking-[0.14em] text-text-dim uppercase">
                 <Palette className="h-3 w-3 text-cyan" />
                 {t('userMenu.theme')}
+                <span className="ml-auto truncate text-xs normal-case tracking-normal text-text">{theme.name}</span>
               </div>
               <div className="theme-swatches" role="group" aria-label={t('userMenu.theme')}>
                 {themes.map((th) => (
@@ -304,12 +317,6 @@ export function UserMenu({
           )
         : null}
 
-      <NavCustomizer
-        open={navCustomizerOpen}
-        onClose={() => setNavCustomizerOpen(false)}
-        authorized={navGroups}
-        prefs={navPrefs}
-      />
     </div>
   )
 }

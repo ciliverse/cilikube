@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/ciliverse/cilikube/internal/service"
+	"github.com/ciliverse/cilikube/pkg/k8s"
 	"github.com/ciliverse/cilikube/pkg/utils"
 	"github.com/gin-gonic/gin"
 )
@@ -12,14 +13,15 @@ import (
 // PrometheusHandler exposes Prometheus query APIs.
 type PrometheusHandler struct {
 	service *service.PrometheusService
+	manager *k8s.ClusterManager
 }
 
-func NewPrometheusHandler(svc *service.PrometheusService) *PrometheusHandler {
-	return &PrometheusHandler{service: svc}
+func NewPrometheusHandler(svc *service.PrometheusService, manager *k8s.ClusterManager) *PrometheusHandler {
+	return &PrometheusHandler{service: svc, manager: manager}
 }
 
 func (h *PrometheusHandler) GetStatus(c *gin.Context) {
-	status, err := h.service.GetStatus(c.Request.Context())
+	status, err := h.source(c).GetStatus(c.Request.Context())
 	if err != nil {
 		utils.ApiError(c, http.StatusBadGateway, "failed to get prometheus status", err.Error())
 		return
@@ -39,7 +41,7 @@ func (h *PrometheusHandler) Query(c *gin.Context) {
 		ts = &parsed
 	}
 
-	result, err := h.service.Query(c.Request.Context(), query, ts)
+	result, err := h.source(c).Query(c.Request.Context(), query, ts)
 	if err != nil {
 		utils.ApiError(c, http.StatusBadGateway, "prometheus query failed", err.Error())
 		return
@@ -64,10 +66,14 @@ func (h *PrometheusHandler) QueryRange(c *gin.Context) {
 		return
 	}
 
-	result, err := h.service.QueryRange(c.Request.Context(), query, start, end, step)
+	result, err := h.source(c).QueryRange(c.Request.Context(), query, start, end, step)
 	if err != nil {
 		utils.ApiError(c, http.StatusBadGateway, "prometheus query_range failed", err.Error())
 		return
 	}
 	utils.ApiSuccess(c, result, "prometheus query_range succeeded")
+}
+
+func (h *PrometheusHandler) source(c *gin.Context) *service.PrometheusService {
+	return h.service.ForCluster(k8s.RequestClusterID(c, h.manager), h.manager)
 }

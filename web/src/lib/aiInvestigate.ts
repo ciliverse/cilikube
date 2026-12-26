@@ -2,20 +2,10 @@
 
 import { isZhLang } from '@/lib/aiSkills'
 
-/** True when the active cluster context has settled on the requested id/name. */
-export function clusterContextReady(
-  targetId: string | undefined,
-  clusterId: string,
-  active?: { id?: string; name?: string } | null,
-): boolean {
-  if (!targetId) return true
-  if (clusterId === targetId) return true
-  if (active?.id === targetId || active?.name === targetId) return true
-  return false
-}
-
 export type AiInvestigateTarget = {
   kind: string
+  clusterId?: string
+  uid?: string
   name: string
   namespace?: string
   /** Route plural key, e.g. pods / deployments (optional, for console hints). */
@@ -68,15 +58,20 @@ export function buildInvestigatePrompt(t: AiInvestigateTarget, lang?: string): s
 
   if (lower === 'pod') {
     return zh
-      ? `请调查 ${label}：查看该 Pod 当前状态、相关 Warning/Error 事件，必要时抽样最近日志，用中文给出简洁结论，并指出下一步该进控制台看哪里（详情 / 日志）。只做只读查证。`
-      : `Investigate ${label}: check Pod status, related Warning/Error events, sample recent logs if needed. Give a concise English conclusion and where to go next in the console (details / logs). Read-only only.`
+      ? `排查 ${label} 的状态、近 30 分钟的告警和日志。`
+      : `Check the status of ${label} and review warnings and logs from the last 30 minutes.`
+  }
+  if (lower === 'deployment') {
+    return zh
+      ? `排查 ${label} 的发布状态、关联 Pod 和近 30 分钟的告警。`
+      : `Check the rollout of ${label}, its pods and warnings from the last 30 minutes.`
   }
   if (lower === 'node') {
     return zh
       ? `请调查 ${label}：查看节点状态与资源压力相关线索，列出该节点上异常 Pod（若有），用中文给出简洁结论与控制台下一步。只做只读查证。`
       : `Investigate ${label}: check node status and resource pressure, list unhealthy pods on this node if any. Give a concise English conclusion and console next steps. Read-only only.`
   }
-  if (['deployment', 'statefulset', 'daemonset', 'job', 'cronjob'].includes(lower)) {
+  if (['statefulset', 'daemonset', 'job', 'cronjob'].includes(lower)) {
     return zh
       ? `请调查 ${label}：查看该工作负载状态与相关 Pod / 事件，定位是否有 Failed、Pending、CrashLoop 等问题，用中文给出简洁结论与控制台下一步。只做只读查证。`
       : `Investigate ${label}: check workload status and related pods/events for Failed, Pending, CrashLoop, etc. Give a concise English conclusion and console next steps. Read-only only.`
@@ -89,6 +84,8 @@ export function buildInvestigatePrompt(t: AiInvestigateTarget, lang?: string): s
 export function buildInvestigateHref(t: AiInvestigateTarget, opts?: { auto?: boolean }): string {
   const sp = new URLSearchParams()
   sp.set('investigate', '1')
+  if (t.clusterId) sp.set('targetCluster', t.clusterId)
+  if (t.uid) sp.set('uid', t.uid)
   sp.set('kind', t.kind)
   sp.set('name', t.name)
   if (t.namespace?.trim()) sp.set('namespace', t.namespace.trim())
@@ -108,6 +105,8 @@ export function parseInvestigateSearch(sp: URLSearchParams): AiInvestigateTarget
   return {
     kind,
     name,
+    clusterId: sp.get('targetCluster') || undefined,
+    uid: sp.get('uid') || undefined,
     namespace: namespace || undefined,
     resource: resource || undefined,
   }
@@ -218,16 +217,11 @@ export function buildFleetTourStepPrompt(
   const prefix = zh
     ? `[舰队巡检 ${index}/${total} · ${clusterName}] `
     : `[Fleet inspect ${index}/${total} · ${clusterName}] `
-  const suffix = zh
-    ? ` 本轮只查当前已切换的集群，结论标题请写明集群名。`
-    : ` Only inspect the currently selected cluster this round; put the cluster name in the conclusion title.`
-  return prefix + buildFleetInspectPrompt(clusterName, lang) + suffix
+  return prefix + buildFleetInspectPrompt(clusterName, lang)
 }
 
-export function buildFleetTourSummaryPrompt(clusterNames: string[], lang?: string): string {
-  const zh = isZhLang(lang)
-  const list = clusterNames.map((n, i) => `${i + 1}. ${n}`).join('\n')
-  return zh
-    ? `以上已依次点检这些可达集群：\n${list}\n\n请做「舰队健康」汇总：按风险高低排序，标出优先处理的集群与原因，用中文给出简洁结论（不必再调用工具，基于上文即可）。`
-    : `The reachable clusters above were inspected in order:\n${list}\n\nWrite a "fleet health" summary: rank by risk, call out which clusters to handle first and why. Concise English conclusion (no more tool calls — use the context above).`
+export function buildFleetTourDraft(lang?: string): string {
+  return isZhLang(lang)
+    ? '请检查当前集群的健康状况，按优先级列出异常 Pod 和近期告警。'
+    : 'Check the current cluster and prioritize unhealthy pods and recent warnings.'
 }

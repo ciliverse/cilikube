@@ -14,8 +14,9 @@ import (
 
 // AuditService provides audit and monitoring functionality
 type AuditService struct {
-	store  store.Store
-	config *configs.Config
+	Maintenance *AuditMaintenance
+	store       store.Store
+	config      *configs.Config
 }
 
 // NewAuditService creates a new AuditService instance
@@ -85,9 +86,19 @@ const (
 	SeverityCritical EventSeverity = "critical"
 )
 
+// Authentication providers also supply plain-text audit messages. Store
+// these as valid JSON in both PostgreSQL and SQLite.
+func auditDetailsJSON(details string) string {
+	if json.Valid([]byte(details)) {
+		return details
+	}
+	message, _ := json.Marshal(map[string]string{"message": details})
+	return string(message)
+}
+
 // LogAPIRequest implements auth.APIAuditLogger for HTTP audit middleware.
 func (s *AuditService) LogAPIRequest(userID *uint, username, ip, userAgent, resource, action, result, severity string, details map[string]interface{}) error {
-	if s.config != nil && !s.config.Security.Audit.LogAPICalls {
+	if s.config != nil && !s.config.SecuritySnapshot().Audit.LogAPICalls {
 		// Still record auth/admin failures even when general API audit is disabled
 		if result == "success" && resource != "auth" && resource != "admin" && resource != "users" && resource != "roles" && resource != "settings" {
 			return nil
@@ -172,7 +183,7 @@ func (s *AuditService) LogAuthenticationEvent(eventType AuditEventType, userID *
 		IPAddress: ipAddress,
 		UserAgent: userAgent,
 		Resource:  "authentication",
-		Action:    string(eventType),
+		Action:    username,
 		Result:    result,
 		Details:   details,
 		Timestamp: time.Now(),
@@ -374,7 +385,7 @@ func (s *AuditService) detectPrivilegeEscalation() ([]SecurityThreat, error) {
 
 	// Get recent permission denied events
 	since := time.Now().Add(-1 * time.Hour)
-	logs, _, err := s.store.GetAuditLogsByAction("permission_denied", 0, 500)
+	logs, _, err := s.store.QueryAuditLogs(store.AuditLogQuery{StartTime: &since, DenialsOnly: true, SummaryOnly: true, Limit: 500})
 	if err != nil {
 		return threats, err
 	}
@@ -478,20 +489,18 @@ func (s *AuditService) detectBruteForceAttacks() ([]SecurityThreat, error) {
 
 // GetAuditReport generates an audit report for a specific time period
 func (s *AuditService) GetAuditReport(startTime, endTime time.Time, userID *uint) (*AuditReport, error) {
-	report := &AuditReport{
-		StartTime: startTime,
-		EndTime:   endTime,
-		UserID:    userID,
-	}
+	return s.QueryAuditReport(store.AuditLogQuery{UserID: userID, StartTime: &startTime, EndTime: &endTime})
+}
 
-	// Inclusive [start, end] — matches /audit/logs SQL filters (was exclusive Before/After and missed 1h windows).
-	logs, _, err := s.store.QueryAuditLogs(store.AuditLogQuery{
-		UserID:    userID,
-		StartTime: &startTime,
-		EndTime:   &endTime,
-		Offset:    0,
-		Limit:     10000,
-	})
+// QueryAuditReport applies the same target filters as the log list. Summaries
+// never need event bodies or client details from the database.
+func (s *AuditService) QueryAuditReport(q store.AuditLogQuery) (*AuditReport, error) {
+	if q.StartTime == nil || q.EndTime == nil || q.EndTime.Before(*q.StartTime) {
+		return nil, fmt.Errorf("invalid audit range")
+	}
+	report := &AuditReport{StartTime: *q.StartTime, EndTime: *q.EndTime, UserID: q.UserID}
+	q.Offset, q.Limit = 0, 10000
+	logs, total, err := s.store.QueryAuditLogs(q)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get audit logs: %w", err)
 	}
@@ -502,6 +511,9 @@ func (s *AuditService) GetAuditReport(startTime, endTime time.Time, userID *uint
 
 	for _, log := range logs {
 		actionCounts[log.Action]++
+		if log.IsPermissionDenied() {
+			report.PermissionDenials++
+		}
 		if log.UserID != nil {
 			userCounts[*log.UserID]++
 		}
@@ -511,14 +523,17 @@ func (s *AuditService) GetAuditReport(startTime, endTime time.Time, userID *uint
 	}
 
 	report.TotalEvents = len(logs)
-	report.Events = logs
+	report.MatchedEvents = total
+	report.Truncated = total > int64(len(logs))
+	if !q.SummaryOnly {
+		report.Events = logs
+	}
 	report.ActionSummary = actionCounts
 	report.UserActivity = userCounts
 	report.IPActivity = ipCounts
 
 	report.LoginAttempts = actionCounts["login"] + actionCounts["login_failed"]
 	report.FailedLogins = actionCounts["login_failed"]
-	report.PermissionDenials = actionCounts["permission_denied"]
 
 	if report.LoginAttempts > 0 {
 		report.LoginSuccessRate = float64(actionCounts["login"]) / float64(report.LoginAttempts) * 100
@@ -529,6 +544,8 @@ func (s *AuditService) GetAuditReport(startTime, endTime time.Time, userID *uint
 
 // AuditReport represents an audit report
 type AuditReport struct {
+	MatchedEvents     int64             `json:"matched_events"`
+	Truncated         bool              `json:"truncated"`
 	StartTime         time.Time         `json:"start_time"`
 	EndTime           time.Time         `json:"end_time"`
 	UserID            *uint             `json:"user_id,omitempty"`
@@ -556,10 +573,11 @@ func (s *AuditService) GetSecurityMetricsInWindow(start, end time.Time) (*Securi
 	}
 
 	logs, _, err := s.store.QueryAuditLogs(store.AuditLogQuery{
-		StartTime: &start,
-		EndTime:   &end,
-		Offset:    0,
-		Limit:     10000,
+		SummaryOnly: true,
+		StartTime:   &start,
+		EndTime:     &end,
+		Offset:      0,
+		Limit:       10000,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("failed to get audit logs: %w", err)
@@ -582,11 +600,12 @@ func (s *AuditService) GetSecurityMetricsInWindow(start, end time.Time) (*Securi
 			metrics.SuccessfulLogins++
 		case "login_failed":
 			metrics.FailedLogins++
-		case "permission_denied":
+		}
+		denied := log.IsPermissionDenied()
+		if denied {
 			metrics.PermissionDenials++
 		}
-
-		if strings.Contains(log.Action, "failed") || strings.Contains(log.Action, "denied") {
+		if denied || strings.Contains(log.Action, "failed") || strings.Contains(log.Action, "denied") {
 			metrics.SecurityViolations++
 		}
 	}
@@ -678,10 +697,11 @@ func (s *AuditService) GetGeoStats(startTime, endTime time.Time) (*GeoStats, err
 	}
 
 	logs, _, err := s.store.QueryAuditLogs(store.AuditLogQuery{
-		StartTime: &startTime,
-		EndTime:   &endTime,
-		Offset:    0,
-		Limit:     10000,
+		SummaryOnly: true,
+		StartTime:   &startTime,
+		EndTime:     &endTime,
+		Offset:      0,
+		Limit:       10000,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("failed to get audit logs: %w", err)

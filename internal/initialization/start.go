@@ -1,7 +1,6 @@
 package initialization
 
 import (
-	"log"
 	"net"
 	"os"
 	"runtime"
@@ -9,16 +8,15 @@ import (
 	"time"
 
 	"github.com/fatih/color"
-)
 
-// Version allows injection via build parameters (go build -ldflags "-X 'github.com/ciliverse/cilikube/internal/initialization.Version=v0.3.1'")
-var Version = ""
+	"github.com/ciliverse/cilikube"
+)
 
 // DisplayServerInfo prints service startup information, including local/LAN addresses, mode, version, Go version, startup time, etc.
 func DisplayServerInfo(serverAddr, mode string) {
-	version := getVersion()
+	version := cilikube.Version()
 	goVersion := runtime.Version()
-	buildTime := getBuildTime()
+	buildTime := cilikube.BuildTime
 	hostname, _ := os.Hostname()
 	// Set to Beijing time (UTC+8)
 	loc, err := time.LoadLocation("Asia/Shanghai")
@@ -29,40 +27,17 @@ func DisplayServerInfo(serverAddr, mode string) {
 		startTime = time.Now().Format("2006-01-02 15:04:05")
 	}
 	color.Cyan("🚀 CiliKube Server is running!")
-	color.Green("   ➜  Local:       http://127.0.0.1%s", serverAddr)
-	color.Green("   ➜  Network:     http://%s%s", getLocalIP(), serverAddr)
+	color.Green("   ➜  Local:       %s", localURL(serverAddr))
+	color.Green("   ➜  Network:     %s", networkURL(serverAddr))
 	color.Yellow("  ➜  Mode:        %s", mode)
 	color.Magenta("  ➜  Version:     %s", version)
 	color.Cyan("   ➜  Go Version:   %s", goVersion)
 	color.Cyan("   ➜  Hostname:     %s", hostname)
 	color.Cyan("   ➜  Start Time:   %s", startTime)
-	if buildTime != "" {
+	if buildTime != "" && buildTime != "unknown" {
 		color.Cyan("   ➜  Build Time:   %s", buildTime)
 	}
 	color.White("-------------------------------------------------")
-}
-
-// getVersion gets version number, priority: environment variable > build variable > VERSION file > default value
-func getVersion() string {
-	if v := os.Getenv("CILIKUBE_VERSION"); v != "" {
-		return v
-	}
-	if Version != "" {
-		return Version
-	}
-	data, err := os.ReadFile("VERSION")
-	if err == nil {
-		return strings.TrimSpace(string(data))
-	}
-	log.Printf("[WARN] Failed to get version number (environment variable, build variable, VERSION file all invalid), using default version: %v", err)
-	return "v0.0.1"
-}
-
-// getBuildTime supports injecting build time via build parameters (go build -ldflags "-X 'github.com/ciliverse/cilikube/internal/initialization.BuildTime=2025-06-24T12:00:00Z'")
-var BuildTime = ""
-
-func getBuildTime() string {
-	return BuildTime
 }
 
 // getLocalIP gets the first non-loopback IPv4 address of the local machine, commonly used for LAN access
@@ -77,4 +52,34 @@ func getLocalIP() string {
 		}
 	}
 	return "unknown"
+}
+
+// localURL prints the address operators should open. A bare ":8080" means all
+// interfaces; a host that is already in serverAddr must not be prefixed again.
+func localURL(serverAddr string) string {
+	host, port, err := net.SplitHostPort(strings.TrimSpace(serverAddr))
+	if err != nil || port == "" {
+		if strings.HasPrefix(serverAddr, ":") {
+			return "http://127.0.0.1" + serverAddr
+		}
+		return "http://" + serverAddr
+	}
+	if host == "" || host == "0.0.0.0" || host == "::" {
+		return "http://" + net.JoinHostPort("127.0.0.1", port)
+	}
+	return "http://" + net.JoinHostPort(host, port)
+}
+
+func networkURL(serverAddr string) string {
+	host, port, err := net.SplitHostPort(strings.TrimSpace(serverAddr))
+	if err != nil || port == "" {
+		return "http://" + getLocalIP() + serverAddr
+	}
+	if host == "127.0.0.1" || host == "localhost" || host == "::1" {
+		return "loopback only"
+	}
+	if host == "" || host == "0.0.0.0" || host == "::" {
+		return "http://" + net.JoinHostPort(getLocalIP(), port)
+	}
+	return "http://" + net.JoinHostPort(host, port)
 }

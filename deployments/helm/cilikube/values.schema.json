@@ -1,0 +1,133 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "properties": {
+    "highAvailability": { "type": "boolean" },
+    "backend": {
+      "type": "object",
+      "properties": { "replicas": { "type": "integer", "minimum": 1 } }
+    },
+    "persistence": {
+      "type": "object",
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "accessMode": { "enum": ["ReadWriteOnce", "ReadWriteMany", "ReadWriteOncePod"] }
+      }
+    },
+    "database": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type","port","username","database"],
+      "properties": {
+        "type": { "enum": ["postgresql","sqlite"] },
+        "host": { "type": "string", "pattern": "^[a-zA-Z0-9.:-]*$" },
+        "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
+        "username": { "type": "string", "minLength": 1 },
+        "database": { "type": "string", "minLength": 1 },
+        "existingSecret": { "$ref": "#/definitions/secretName" },
+        "caSecret": { "$ref": "#/definitions/secretName" }
+      }
+    },
+    "secrets": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "jwtSecret": { "type": "string" },
+        "encryptionKey": { "type": "string" },
+        "existingSecret": { "$ref": "#/definitions/secretName" }
+      }
+    },
+    "oidc": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["enabled", "publicClient", "sessionMinutes", "scopes", "endpointOrigins"],
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "name": { "type": "string", "maxLength": 100 },
+        "issuer": { "type": "string", "maxLength": 2048, "pattern": "^(https://[^/@?#\\\\\\s]+(/[^?#\\\\\\s]*)?)?$" },
+        "clientId": { "type": "string", "maxLength": 512 },
+        "redirectUrl": { "type": "string", "maxLength": 2048, "pattern": "^(https://[^/@?#\\\\\\s]+/login/oidc/callback)?$" },
+        "publicClient": { "type": "boolean" },
+        "existingSecret": { "$ref": "#/definitions/secretName" },
+        "sessionMinutes": { "type": "integer", "minimum": 1, "maximum": 60 },
+        "groupsClaim": { "$ref": "#/definitions/claim" },
+        "scopes": {
+          "type": "array", "minItems": 1, "maxItems": 16, "uniqueItems": true,
+          "items": { "$ref": "#/definitions/claim" }
+        },
+        "endpointOrigins": {
+          "type": "array", "uniqueItems": true,
+          "items": { "type": "string", "maxLength": 2048, "pattern": "^https://[^/@?#\\\\\\s]+$" }
+        }
+      }
+    },
+    "autoscaling": {
+      "type": "object",
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "minReplicas": { "type": "integer", "minimum": 1 },
+        "maxReplicas": { "type": "integer", "minimum": 1 },
+        "targetCPUUtilizationPercentage": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "rbac": {
+      "type": "object",
+      "properties": {
+        "create": { "type": "boolean" },
+        "readDiagnostics": { "type": "boolean" },
+        "readArgoApplications": { "type": "boolean" },
+        "readCompliance": { "type": "boolean" },
+        "readVolumeRecovery": { "type": "boolean" },
+        "manageVolumeRecovery": { "type": "boolean" },
+        "veleroNamespace": { "type": "string", "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$", "maxLength": 63 },
+        "readVolumeSnapshots": { "type": "boolean" },
+        "createVolumeSnapshots": { "type": "boolean" }
+      }
+    },
+    "audit": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "autoPrune": { "type": "boolean" },
+        "retentionDays": { "type": "integer", "minimum": 1, "maximum": 3650 },
+        "existingSecret": { "$ref": "#/definitions/secretName" }
+      }
+    },
+    "loki": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "existingSecret": { "$ref": "#/definitions/secretName" },
+        "sources": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["url"],
+            "dependencies": {
+              "cluster_label": ["cluster_value"],
+              "cluster_value": ["cluster_label"]
+            },
+            "properties": {
+              "url": { "type": "string", "pattern": "^https?://[^/@?#\\s]+(/[^?#\\s]*)?$", "maxLength": 2048 },
+              "tenant": { "type": "string", "pattern": "^[a-zA-Z0-9_.-]{1,150}$" },
+              "cluster_label": { "$ref": "#/definitions/label" },
+              "cluster_value": { "type": "string", "minLength": 1, "maxLength": 253 },
+              "namespace_label": { "$ref": "#/definitions/label" },
+              "pod_label": { "$ref": "#/definitions/label" },
+              "pod_uid_label": { "$ref": "#/definitions/label" },
+              "container_label": { "$ref": "#/definitions/label" },
+              "app_label": { "$ref": "#/definitions/label" },
+              "trace_url": { "type": "string", "pattern": "^https://[^/@?#{}\\s]+/[^{}\\s]*\\{traceId\\}[^{}\\s]*$", "maxLength": 1024 }
+            }
+          }
+        }
+      }
+    }
+  },
+  "definitions": {
+    "secretName": { "type": "string", "maxLength": 253, "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$" },
+    "claim": { "type": "string", "pattern": "^[a-zA-Z0-9_.:/-]{1,256}$" },
+    "label": { "type": "string", "pattern": "^[a-zA-Z_][a-zA-Z0-9_]{0,127}$" }
+  }
+}

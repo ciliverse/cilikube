@@ -4,29 +4,31 @@ This directory contains Helm charts for deploying CiliKube in Kubernetes cluster
 
 ## Quick Start
 
-### Using Helm Repository (Recommended)
+Chart 1.8.0 pins both GHCR images to v1.8.0 and supports Linux amd64 and arm64. Review [the ClusterRole](cilikube/templates/rbac.yaml) before granting access. The default installation uses one SQLite replica and a persistent volume. Use the [PostgreSQL profile](#high-availability) before enabling multiple replicas.
+
+For the first installation, create a private values file outside the repository. Keep the file for upgrades. Replacing the encryption key may make existing credentials unreadable.
 
 ```bash
-# Add CiliKube Helm repository
+umask 077
+values="$HOME/.cilikube-values.yaml"
+test -e "$values" || cat >"$values" <<EOF
+secrets:
+  jwtSecret: "$(openssl rand -hex 32)"
+  encryptionKey: "$(openssl rand -hex 16)"
+EOF
+
 helm repo add ciliverse https://charts.cillian.website
-helm repo update
-
-# Install CiliKube
-helm install cilikube ciliverse/cilikube -n cilikube --create-namespace
-
-# Upgrade CiliKube
-helm upgrade cilikube ciliverse/cilikube -n cilikube
+helm repo update ciliverse
+helm upgrade --install cilikube ciliverse/cilikube --version 1.8.0 \
+  -n cilikube --create-namespace -f "$values" --wait
+kubectl -n cilikube port-forward svc/cilikube-frontend 8888:80
 ```
 
-### Using Local Charts
+For a local package, substitute `./deployments/helm/cilikube` or `./cilikube-1.8.0.tgz` for `ciliverse/cilikube --version 1.8.0`. Override both `backend.image.repository` and `frontend.image.repository` for a private registry.
 
-```bash
-# Install from local chart
-helm install cilikube ./deployments/helm/cilikube -n cilikube --create-namespace
+Open `http://127.0.0.1:8888`. The frontend forwards API requests, WebSockets, uploads and authenticated plugin requests. In a second terminal, check that `curl -fsS http://127.0.0.1:8888/api/v1/auth/oauth/providers` returns JSON. A running local Vite server may already use port 8888. Pick another local port in both commands in that case.
 
-# Install with custom values
-helm install cilikube ./deployments/helm/cilikube -f custom-values.yaml -n cilikube --create-namespace
-```
+For Ingress, add `--set ingress.enabled=true --set-string ingress.host=cilikube.example.com` to the same Helm command. Configure DNS and TLS on the gateway before using the public hostname. The Ingress routes `/api` directly to the backend and `/` to the frontend. The frontend also proxies `/uploads/`. Plugins are delivered under `/api/v1/plugins`. Verify the same JSON endpoint and open the terminal through the chosen hostname.
 
 ## Prerequisites
 
@@ -52,218 +54,143 @@ helm/
         ├── secret.yaml
         ├── ingress.yaml
         ├── rbac.yaml
+        ├── velero-rbac.yaml
+        ├── pdb.yaml
         ├── pvc.yaml
         └── hpa.yaml
 ```
 
 ## Configuration
 
-### Default Values
+See [values.yaml](cilikube/values.yaml) for supported keys. Review the permissions in [rbac.yaml](cilikube/templates/rbac.yaml) before installation. Keep one backend replica and disable autoscaling when using the default SQLite volume. Ensure the storage class supports writing to the volume as group 1001.
 
-The chart comes with sensible defaults in `values.yaml`:
+### High availability
 
-```yaml
-# Application configuration
-app:
-  name: cilikube
-  version: latest
+[values-prod.yaml](cilikube/values-prod.yaml) is an example for a shared PostgreSQL database, a ReadWriteMany volume and at least two backend replicas. Replace the host, registry, domain and existing Secret references. Confirm your storage class supports the requested access mode and UID/GID 1001. The default SQLite configuration is single-instance and uses Recreate. Changing the database driver does not migrate existing records. Plan and verify that migration separately before switching traffic.
 
-# Backend configuration
-backend:
-  image:
-    repository: ghcr.io/ciliverse/cilikube
-    tag: v0.9.0
-    pullPolicy: IfNotPresent
-  replicas: 2
-  resources:
-    requests:
-      cpu: 500m
-      memory: 512Mi
-    limits:
-      cpu: 1000m
-      memory: 1Gi
+| Setting | Required data |
+| --- | --- |
+| `highAvailability: true` | Matching configuration and plugin assets on every instance. Use `database.type: postgresql`, PostgreSQL 14+ and a dedicated database. The migration account needs schema and trigger privileges. |
+| `database.existingSecret` | The `CILIKUBE_POSTGRES_PASSWORD` key. Set the hostname, user, database and port separately. The TCP connection uses `verify-full`. For private roots, set `database.caSecret` to a Secret with `ca.crt`. |
+| `secrets.existingSecret` | Keep a stable `JWT_SECRET` and an exactly 32-byte `ENCRYPTION_KEY`. An unused or missing key can make existing credentials inaccessible. Store the original keys with protected backups. |
+| `persistence.enabled: true` | Use `persistence.accessMode: ReadWriteMany` for shared uploads and offline bundles. Do not assume a ReadWriteOnce volume can be converted in place. |
+| `autoscaling.enabled: true` | Specify at least two replicas and a maximum at least as large. The HPA owns the replica count. With autoscaling disabled set `backend.replicas` explicitly. |
 
-# Frontend configuration
-frontend:
-  image:
-    repository: ghcr.io/ciliverse/cilikube-web
-    tag: v0.9.0
-    pullPolicy: IfNotPresent
-  replicas: 2
-  resources:
-    requests:
-      cpu: 100m
-      memory: 128Mi
-    limits:
-      cpu: 200m
-      memory: 256Mi
-```
+Render both profiles with `bash tests/integration/check-chart.sh` before deployment. After startup check `/live`, `/ready` and administrator **Settings → Instances and jobs**. Compare heartbeats, revision agreement and active leases across replicas. Confirm actual node distribution, storage access, database failover and capacity separately. A disruption budget only covers voluntary disruptions.
 
-### Environment-Specific Values
+Before an upgrade, pause new changes, check running jobs and capture a database backup plus shared files, configuration and keys. Validate restoration in an isolated environment. The [database rehearsal](../../tests/integration/README.md#platform-database-rehearsal) exercises this on disposable data. A Helm rollback restores release resources. Restoring the database and matching keys requires a separate recovery procedure. Coordinate incompatible schema, key and configuration changes during a maintenance window.
 
-#### Development Environment
+### OpenID Connect
 
-```bash
-# Install for development
-helm install cilikube ./deployments/helm/cilikube \
-  -f ./deployments/helm/cilikube/values-dev.yaml \
-  -n cilikube-dev --create-namespace
-```
-
-#### Production Environment
-
-```bash
-# Install for production
-helm install cilikube ./deployments/helm/cilikube \
-  -f ./deployments/helm/cilikube/values-prod.yaml \
-  -n cilikube-prod --create-namespace
-```
-
-### Custom Configuration
-
-Create your own values file:
+Configure a web client for authorization code flow with S256 PKCE. Use the exact HTTPS console origin and callback path. The following options reference a Secret created outside Helm.
 
 ```yaml
-# custom-values.yaml
-backend:
-  replicas: 3
-  resources:
-    requests:
-      cpu: 1000m
-      memory: 1Gi
-    limits:
-      cpu: 2000m
-      memory: 2Gi
-
-ingress:
+oidc:
   enabled: true
-  className: nginx
-  hosts:
-    - host: cilikube.example.com
-      paths:
-        - path: /
-          pathType: Prefix
-  tls:
-    - secretName: cilikube-tls
-      hosts:
-        - cilikube.example.com
-
-monitoring:
-  prometheus:
-    enabled: true
-  grafana:
-    enabled: true
+  name: Company login
+  issuer: https://identity.example.org
+  clientId: cilikube
+  redirectUrl: https://console.example.org/login/oidc/callback
+  existingSecret: cilikube-identity
+  groupsClaim: groups
+  scopes: [openid, profile, groups]
+  sessionMinutes: 15
 ```
 
-## Features
+Set `CILIKUBE_OIDC_CLIENT_SECRET` for a confidential client. A public client must declare `publicClient: true`. Use boolean values for switches. The optional `CILIKUBE_OIDC_REVOKE_TOKEN` key enables trusted lifecycle notifications with a separate credential at least 32 bytes long. Restrict the endpoint at the gateway. If provider metadata references other trusted HTTPS origins, add them explicitly to `oidc.endpointOrigins` without paths. Avoid logging callback query strings, tokens or cookies.
 
-### Auto-scaling
+Verify an emergency local administrator before enabling sign-in. Check discovery and set exact group names, viewer or editor roles and optional projects in the console. No matching group means no federated access. Review [synchronization and revocation](../../api/v1/README.md#openid-connect) before changing rules. Session lifetime is capped at 60 minutes.
 
-Enable Horizontal Pod Autoscaler:
+### Existing Prometheus endpoints
+
+The chart mounts its configuration read-only. Add the following section to the private values file and run the same upgrade command after registering clusters. Use the IDs returned by the clusters API. Each endpoint must be restricted upstream to the metrics of the corresponding cluster.
 
 ```yaml
-autoscaling:
+prometheus:
   enabled: true
-  minReplicas: 2
-  maxReplicas: 10
-  targetCPUUtilizationPercentage: 70
-  targetMemoryUtilizationPercentage: 80
+  clusterURLs:
+    cluster-id-a: https://prom-a.example.com
+    cluster-id-b: https://prom-b.example.com
+  timeout: 15s
 ```
 
-### Persistence
+For a single registered cluster with no bindings, `prometheus.url` supplies a default. Unbound clusters in multi-cluster installations show an unconfigured data source. The chart connects to existing monitoring services. Install collectors, Prometheus and dashboards separately if needed.
 
-Configure persistent storage:
+### Optional diagnostics and cost data
+
+The console can read upgrade risks, service paths, Argo CD application status and resource usage. All four reports require an explicit cluster ID. Configure existing collectors and controllers independently.
 
 ```yaml
-persistence:
-  enabled: true
-  storageClass: fast-ssd
-  size: 10Gi
-  accessMode: ReadWriteOnce
+rbac:
+  create: true
+  readDiagnostics: true
+  readArgoApplications: false
+
+addonRanges:
+  "registry.example.org/system/network:v1":
+    min: "1.35"
+    max: "1.36"
+
+opencost:
+  allocationURLs:
+    cluster-id-a: https://cost.example.org/allocation/compute
+  namespaceProjects:
+    cluster-id-a:
+      default: Storefront
+      shop: Storefront
+      payments: Finance
 ```
 
-### Monitoring
+- The optional RBAC flags default to false and only affect the service account created by this chart. `readDiagnostics` adds `get` and `list` for PodDisruptionBudget, EndpointSlice and HTTPRoute. `readArgoApplications` adds `list` on Argo CD Applications across namespaces. Review the existing ClusterRole and the sensitivity of Application specs before enabling these grants. Check imported cluster credentials separately.
+- Replace the example image and inclusive minor range with values verified by the operator. `addonRanges` matches exact image strings from enabled kube-system Deployments and DaemonSets. A missing rule produces an unknown result.
+- Use the same cluster IDs as `prometheus.clusterURLs`. The Prometheus endpoint provides hourly CPU and memory samples, deprecated API metrics and optional Hubble metrics with destination namespace and Pod labels. Each upstream must isolate the target cluster.
+- Set each OpenCost URL to a trusted cluster-specific allocation endpoint without credentials, query or fragment. It must accept `window=7d`, `aggregate=namespace`, `accumulate=true`, `includeIdle=true` and `shareIdle=false`. Redirects are disabled. Costs are displayed in USD. An absent source leaves amounts unknown. The namespace mapping groups returned allocations into projects.
 
-Enable monitoring stack:
+The [API reference](../../api/v1/README.md) describes the report scopes and response types.
+
+### Compliance, logs, storage and audit
+
+The following example enables the two optional read grants on the chart's ServiceAccount. It assumes an existing Loki endpoint and a matching registered cluster ID. Review the base ClusterRole and credentials for each imported cluster separately.
 
 ```yaml
-monitoring:
-  prometheus:
-    enabled: true
-    retention: 15d
-    storageClass: fast-ssd
-    storage: 20Gi
-  
-  grafana:
-    enabled: true
-    adminPassword: secure-password
-    persistence:
-      enabled: true
-      size: 5Gi
+rbac:
+  create: true
+  readCompliance: true
+  readVolumeSnapshots: true
+  createVolumeSnapshots: false
+
+loki:
+  sources:
+    cluster-id-a:
+      url: https://logs.example.org
+      tenant: storefront
+      cluster_label: cluster
+      cluster_value: east
+      namespace_label: namespace
+      pod_label: pod
+      # Optional when ingestion records the Kubernetes Pod UID.
+      pod_uid_label: k8s_pod_uid
+      container_label: container
+      app_label: app
+      trace_url: https://traces.example.org/trace/{traceId}
+  existingSecret: ""
+
+audit:
+  retentionDays: 90
+  autoPrune: false
+  existingSecret: ""
 ```
 
-### Security
+- `readCompliance` adds `list` on Trivy vulnerability and configuration reports, namespaced PolicyReports and Kyverno PolicyExceptions. The console can resolve ReplicaSets to Deployments via the existing apps permissions. Raw objects may contain sensitive data. Review access to the Kubernetes identity even though the console displays summaries.
+- `readVolumeSnapshots` adds `list` on VolumeSnapshots and VolumeSnapshotClasses. `createVolumeSnapshots` includes those reads and adds `get` on classes, `create` on VolumeSnapshots and SelfSubjectAccessReviews. All three extension flags default to false. Use YAML booleans. The chart does not install CRDs, operators, the snapshot controller or the CSI driver. Review [the snapshot workflow](../../api/v1/README.md#storage-diagnostics-and-snapshots) before enabling writes.
+- `rbac.readVolumeRecovery` grants read access to backup, restore, location, transfer and file backup evidence in `rbac.veleroNamespace`, default `velero`. Create the namespace and install Velero separately. `rbac.manageVolumeRecovery` includes those reads and permits Backup and Restore creation there. Both options default to false. They also enable snapshot discovery. Review the base ClusterRole separately because it already has broad core and networking access. Verify CSI snapshot support, Velero data movement, network policy enforcement and a dedicated sample PVC before [recovery drills](../../api/v1/README.md#volume-recovery-drills).
+- Set `loki.sources` by registered ID. Supply the Loki base URL without credentials, query, fragment or `/loki/api/v1/query_range`. Endpoints shared by clusters require distinct enforced tenants or distinct values for the same trusted cluster label. Enforce isolation at ingestion and at the gateway, including aliases of the same backend. Use HTTPS. The optional trace template must include exactly one `{traceId}` outside the host. Never put credentials in either URL.
+- For identity-bound searches, have Alertmanager send `pod_uid` and map `pod_uid_label` to a distinct Loki stream label. Verify cardinality costs before changing ingestion. Without the mapping, a UID-pinned request returns `identityUnavailable`.
+- For bearer authentication, point `loki.existingSecret` to an existing Secret in the release namespace. Its `CILIKUBE_LOKI_TOKENS` key holds a JSON object mapping cluster IDs to tokens. The console refuses tokens over HTTP. The Loki gateway may log query URLs, including search terms. Review its logging policy.
+- Audit maintenance uses database storage. `audit.retentionDays` accepts integers from 1 to 3650. First review the estimate and protected count in **Audit → Retention & delivery** and verify backups. Only `autoPrune: true` starts deletion at startup and hourly, up to 1000 eligible rows per pass. An active policy is managed through deployment configuration.
+- For delivery, `audit.existingSecret` must name a Secret containing `CILIKUBE_AUDIT_WEBHOOK_URL` and optionally `CILIKUBE_AUDIT_WEBHOOK_TOKEN`. Use a trusted HTTPS URL without credentials, query or fragment. The sender refuses redirects. The receiver must deduplicate by `Idempotency-Key`. Only new events are queued. Changing the URL pauses old tasks. Unsent records remain protected from pruning.
 
-Configure security settings:
-
-```yaml
-security:
-  podSecurityContext:
-    runAsNonRoot: true
-    runAsUser: 1001
-    fsGroup: 1001
-  
-  securityContext:
-    allowPrivilegeEscalation: false
-    readOnlyRootFilesystem: true
-    capabilities:
-      drop:
-        - ALL
-  
-  networkPolicy:
-    enabled: true
-```
-
-## Installation Examples
-
-### Minimal Installation
-
-```bash
-helm install cilikube ciliverse/cilikube \
-  --set backend.replicas=1 \
-  --set frontend.replicas=1 \
-  --set monitoring.prometheus.enabled=false \
-  --set monitoring.grafana.enabled=false
-```
-
-### Production Installation
-
-```bash
-helm install cilikube ciliverse/cilikube \
-  --set backend.replicas=3 \
-  --set frontend.replicas=2 \
-  --set autoscaling.enabled=true \
-  --set ingress.enabled=true \
-  --set ingress.hosts[0].host=cilikube.example.com \
-  --set monitoring.prometheus.enabled=true \
-  --set monitoring.grafana.enabled=true \
-  --set persistence.enabled=true
-```
-
-### High Availability Installation
-
-```bash
-helm install cilikube ciliverse/cilikube \
-  --set backend.replicas=5 \
-  --set frontend.replicas=3 \
-  --set autoscaling.enabled=true \
-  --set autoscaling.maxReplicas=20 \
-  --set persistence.enabled=true \
-  --set persistence.storageClass=fast-ssd \
-  --set monitoring.prometheus.enabled=true \
-  --set monitoring.grafana.enabled=true \
-  --set security.networkPolicy.enabled=true
-```
+Existing Secrets are read through environment variables. Restart the backend after rotating them. Keep credentials out of values files, ConfigMaps and command arguments. For standalone YAML, use `loki` directly as the cluster map and set `security.audit.retention_days` and `security.audit.auto_prune` as in [the production example](../../configs/config.prod.example.yaml). Keep the audit logging flags explicit.
 
 ## Upgrading
 
@@ -273,8 +200,9 @@ helm install cilikube ciliverse/cilikube \
 # Update repository
 helm repo update
 
-# Upgrade to latest version
-helm upgrade cilikube ciliverse/cilikube -n cilikube
+# Use the existing private file, including the original keys and overrides.
+helm upgrade cilikube ciliverse/cilikube -n cilikube --version 1.8.0 \
+  -f "$HOME/.cilikube-values.yaml" --wait
 ```
 
 ### Upgrade with New Values
@@ -282,8 +210,8 @@ helm upgrade cilikube ciliverse/cilikube -n cilikube
 ```bash
 # Upgrade with custom values
 helm upgrade cilikube ciliverse/cilikube \
-  -f new-values.yaml \
-  -n cilikube
+  --version 1.8.0 -f "$HOME/.cilikube-values.yaml" -f new-values.yaml \
+  -n cilikube --wait
 ```
 
 ### Rollback
@@ -300,11 +228,11 @@ helm rollback cilikube 1 -n cilikube
 
 ### Adding Custom Resources
 
-Create additional templates in the `templates/` directory:
+Add a template under `templates/`. This example reads the optional `customConfig` values.
 
-```yaml
+```gotmpl
 # templates/custom-configmap.yaml
-{{- if .Values.customConfig.enabled }}
+{{- if (.Values.customConfig | default dict).enabled }}
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -319,9 +247,9 @@ data:
 
 ### Custom Hooks
 
-Add Helm hooks for custom operations:
+This example adds a Helm hook before installation.
 
-```yaml
+```gotmpl
 # templates/pre-install-job.yaml
 apiVersion: batch/v1
 kind: Job
@@ -339,32 +267,6 @@ spec:
         image: busybox
         command: ['sh', '-c', 'echo "Pre-install setup completed"']
       restartPolicy: Never
-```
-
-## Monitoring and Observability
-
-### Prometheus Metrics
-
-The chart automatically configures Prometheus scraping:
-
-```yaml
-# Automatic service monitor creation
-monitoring:
-  serviceMonitor:
-    enabled: true
-    interval: 30s
-    path: /metrics
-```
-
-### Grafana Dashboards
-
-Pre-configured dashboards are included:
-
-```yaml
-grafana:
-  dashboards:
-    enabled: true
-    configMapName: cilikube-dashboards
 ```
 
 ## Troubleshooting

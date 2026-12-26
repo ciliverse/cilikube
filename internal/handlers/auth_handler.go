@@ -324,12 +324,13 @@ func (h *AuthHandler) ChangePassword(c *gin.Context) {
 // @Router /api/v1/auth/logout [post]
 func (h *AuthHandler) Logout(c *gin.Context) {
 	userID, _, _, ok := auth.GetCurrentUser(c)
-	if ok {
-		// Invalidate user sessions
-		if err := h.authService.Logout(userID, auth.AuditClientIP(c), c.GetHeader("User-Agent")); err != nil {
-			// Log error but don't fail logout
-			// Frontend will clear token regardless
-		}
+	if !ok {
+		c.JSON(http.StatusUnauthorized, gin.H{"code": 401, "message": "authentication required"})
+		return
+	}
+	if err := h.authService.Logout(userID, auth.AuditClientIP(c), c.GetHeader("User-Agent")); err != nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"code": 503, "message": "could not confirm session revocation"})
+		return
 	}
 
 	c.JSON(http.StatusOK, gin.H{
@@ -449,6 +450,8 @@ func (h *AuthHandler) GetSecurityEvents(c *gin.Context) {
 		return
 	}
 
+	c.Header("Cache-Control", "no-store")
+	events = publicAuditEvents(events)
 	c.JSON(http.StatusOK, gin.H{
 		"code":    200,
 		"message": "retrieved successfully",
@@ -565,7 +568,7 @@ func (h *AuthHandler) UpdateUserStatus(c *gin.Context) {
 	}
 
 	var req struct {
-		IsActive bool `json:"is_active"`
+		IsActive *bool `json:"is_active" binding:"required"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{
@@ -575,7 +578,7 @@ func (h *AuthHandler) UpdateUserStatus(c *gin.Context) {
 		return
 	}
 
-	err = h.authService.UpdateUserStatus(uint(userID), req.IsActive)
+	err = h.authService.UpdateUserStatus(uint(userID), *req.IsActive)
 	if err != nil {
 		status := http.StatusInternalServerError
 		if strings.Contains(err.Error(), "cannot disable protected") || strings.Contains(err.Error(), "user not found") {

@@ -7,14 +7,18 @@ import "github.com/ciliverse/cilikube/internal/store"
 type AccessDecision struct {
 	Unrestricted bool
 	Grants       []store.AccessGrant
+	valid        func(store.AccessGrant) bool
 }
 
 func (d AccessDecision) AllowsCluster(clusterID string) bool {
-	if d.Unrestricted || clusterID == "" {
+	if d.Unrestricted {
 		return true
 	}
+	if clusterID == "" {
+		return false
+	}
 	for _, g := range d.Grants {
-		if g.ClusterID == clusterID {
+		if g.ClusterID == clusterID && d.accept(g) {
 			return true
 		}
 	}
@@ -25,17 +29,15 @@ func (d AccessDecision) AllowsNamespace(clusterID, namespace string) bool {
 	if d.Unrestricted {
 		return true
 	}
-	if !d.AllowsCluster(clusterID) {
+	if clusterID == "" {
 		return false
 	}
 	if namespace == "" {
-		return true
+		return d.AllowsCluster(clusterID)
 	}
 	for _, g := range d.Grants {
-		if g.ClusterID != clusterID {
-			continue
-		}
-		if g.Namespace == "" || g.Namespace == namespace {
+		// Avoid a Kubernetes identity lookup for unrelated project grants.
+		if g.ClusterID == clusterID && (g.Namespace == "" || namespace != "*" && g.Namespace == namespace) && d.accept(g) {
 			return true
 		}
 	}

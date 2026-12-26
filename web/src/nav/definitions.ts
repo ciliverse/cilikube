@@ -2,10 +2,16 @@ import {
   Activity,
   AppWindow,
   Boxes,
+  Bell,
   CalendarClock,
+  ClipboardCheck,
+  Coins,
+  GitBranch,
   Cloud,
   Database,
+  DatabaseBackup,
   FileCode2,
+  FileClock,
   Gauge,
   HardDrive,
   History,
@@ -16,13 +22,17 @@ import {
   Lock,
   Network,
   Package,
+  Puzzle,
   ScrollText,
+  Search,
   Server,
   Settings,
   Shield,
+  ShieldCheck,
   Sparkles,
   Terminal,
   UserRound,
+  UsersRound,
   Waypoints,
   Workflow,
 } from 'lucide-react'
@@ -72,16 +82,27 @@ export const marketplaceNavGroups: NavGroup[] = [
 
 export const consoleNavGroups: NavGroup[] = [
   {
-    titleKey: 'nav.cluster',
+    titleKey: 'nav.clusterManage',
     icon: Cloud,
     items: [
+      { to: '/provision', labelKey: 'nav.provision', icon: Workflow, clusterScoped: false, exact: true },
+      { to: '/provision/rollouts', labelKey: 'rollouts.title', icon: Waypoints, clusterScoped: false },
+      { to: '/clusters', labelKey: 'nav.clusters', icon: Cloud, resource: 'clusters' },
+    ],
+  },
+  {
+    titleKey: 'nav.clusterInfo',
+    icon: LayoutDashboard,
+    items: [
       { to: '/fleet', labelKey: 'nav.fleet', icon: LayoutGrid },
+      { to: '/search', labelKey: 'searchPage.title', icon: Search, clusterScoped: false },
       { to: '/overview', labelKey: 'nav.overview', icon: LayoutDashboard },
+      { to: '/inspection', labelKey: 'inspect.title', icon: ClipboardCheck },
       { to: '/nodes', labelKey: 'nav.nodes', icon: Server, resource: 'nodes' },
       { to: '/namespaces', labelKey: 'nav.namespaces', icon: Layers, resource: 'namespaces' },
       { to: '/events', labelKey: 'nav.events', icon: Activity, namespaced: true },
       { to: '/leases', labelKey: 'nav.leases', icon: History, namespaced: true, resource: 'leases' },
-      { to: '/clusters', labelKey: 'nav.clusters', icon: Cloud, resource: 'clusters' },
+      { to: '/projects', labelKey: 'projects.title', icon: UsersRound, clusterScoped: false },
       { to: '/environments', labelKey: 'nav.environments', icon: Layers, clusterScoped: false },
       { to: '/crds', labelKey: 'nav.crds', icon: FileCode2 },
     ],
@@ -91,6 +112,7 @@ export const consoleNavGroups: NavGroup[] = [
     icon: Boxes,
     items: [
       { to: '/applications', labelKey: 'nav.applications', icon: AppWindow, namespaced: true, resource: 'deployments' },
+      { to: '/gitops', labelKey: 'gitops.title', icon: GitBranch },
       { to: '/pods', labelKey: 'nav.pods', icon: Boxes, namespaced: true, resource: 'pods' },
       { to: '/deployments', labelKey: 'nav.deployments', icon: Boxes, namespaced: true, resource: 'deployments' },
       { to: '/statefulsets', labelKey: 'nav.statefulsets', icon: Boxes, namespaced: true, resource: 'statefulsets' },
@@ -185,6 +207,7 @@ export const consoleNavGroups: NavGroup[] = [
         namespaced: true,
         resource: 'persistentvolumeclaims',
       },
+      { to: '/volume-recovery', labelKey: 'recovery.title', icon: DatabaseBackup, namespaced: true },
       { to: '/storageclasses', labelKey: 'nav.storageclass', icon: HardDrive, resource: 'storageclasses' },
       {
         to: '/volumeattachments',
@@ -230,6 +253,7 @@ export const consoleNavGroups: NavGroup[] = [
     titleKey: 'nav.access',
     icon: Shield,
     items: [
+      { to: '/compliance', labelKey: 'compliance.title', icon: ShieldCheck, namespaced: true },
       { to: '/roles', labelKey: 'nav.roles', icon: Lock, namespaced: true, resource: 'roles' },
       { to: '/rolebindings', labelKey: 'nav.rolebindings', icon: Lock, namespaced: true, resource: 'rolebindings' },
       { to: '/clusterroles', labelKey: 'nav.clusterroles', icon: Shield, resource: 'clusterroles' },
@@ -240,7 +264,12 @@ export const consoleNavGroups: NavGroup[] = [
     titleKey: 'nav.observe',
     icon: Activity,
     items: [
+      { to: '/alerts', labelKey: 'alerts.title', icon: Bell, namespaced: true },
+      { to: '/log-history', labelKey: 'logsHistory.title', icon: FileClock },
       { to: '/monitoring', labelKey: 'nav.monitoring', icon: Activity },
+      { to: '/efficiency', labelKey: 'efficiency.title', icon: Coins, namespaced: true },
+      { to: '/backups', labelKey: 'nav.backups', icon: HardDrive, namespaced: true },
+      { to: '/approvals', labelKey: 'nav.approvals', icon: ScrollText, clusterScoped: false },
       { to: '/topology', labelKey: 'nav.topology', icon: Waypoints, namespaced: true },
       { to: '/timeline', labelKey: 'nav.timeline', icon: History, namespaced: true },
       { to: '/audit', labelKey: 'nav.audit', icon: ScrollText, clusterScoped: false },
@@ -254,6 +283,7 @@ export const consoleNavGroups: NavGroup[] = [
     items: [
       { to: '/admin/users', labelKey: 'nav.users', icon: UserRound, clusterScoped: false },
       { to: '/admin/roles', labelKey: 'nav.adminRoles', icon: Shield, clusterScoped: false },
+      { to: '/admin/plugins', labelKey: 'pluginAdmin.title', icon: Puzzle, clusterScoped: false },
       { to: '/admin/settings', labelKey: 'nav.settings', icon: Settings, clusterScoped: false },
     ],
   },
@@ -289,6 +319,24 @@ export function findNavItem(pathname: string): NavItem | undefined {
   return best
 }
 
+/**
+ * The old single "集群" group was split. Saved prefs and role policies still
+ * name `nav.cluster`; treat that as the info group, and keep the new manage
+ * group hidden when the old group was hidden.
+ */
+export function migrateNavGroupIds(ids: string[]): string[] {
+  const out: string[] = []
+  for (const id of ids) {
+    if (id === 'nav.cluster') {
+      if (!ids.includes('nav.clusterManage') && !out.includes('nav.clusterManage')) out.push('nav.clusterManage')
+      out.push('nav.clusterInfo')
+      continue
+    }
+    if (!out.includes(id)) out.push(id)
+  }
+  return out
+}
+
 /** Which scope pickers a route needs above its content. */
 export type ContextScope = { cluster: boolean; namespace: boolean }
 
@@ -296,12 +344,12 @@ export type ContextScope = { cluster: boolean; namespace: boolean }
 const OFF_NAV_SCOPES: Record<string, ContextScope> = {
   '/profile': { cluster: false, namespace: false },
   '/themes': { cluster: false, namespace: false },
-  '/search': { cluster: true, namespace: true },
 }
 
 /** Same, for routes carrying path params. Chart detail pre-fills its install form
  *  from the active namespace, but `/marketplace` is `exact` so it matches nothing. */
 const OFF_NAV_PREFIX_SCOPES: [string, ContextScope][] = [
+  ['/topology/service/', { cluster: true, namespace: false }],
   ['/marketplace/chart/', { cluster: true, namespace: true }],
 ]
 

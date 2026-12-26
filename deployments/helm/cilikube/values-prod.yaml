@@ -1,3 +1,18 @@
+# Example host and Secret names. Create the Secrets separately before installation.
+highAvailability: true
+database:
+  type: postgresql
+  host: postgres.internal.example.com
+  existingSecret: cilikube-postgres
+  caSecret: cilikube-postgres-ca
+
+secrets:
+  existingSecret: cilikube-server
+
+persistence:
+  enabled: true
+  accessMode: ReadWriteMany
+
 backend:
   replicas: 2
   resources:

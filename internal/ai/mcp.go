@@ -9,14 +9,12 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/ciliverse/cilikube"
 	"github.com/ciliverse/cilikube/internal/service"
 	"github.com/ciliverse/cilikube/pkg/k8s"
 )
 
-const (
-	mcpProtocolVersion = "2025-03-26"
-	releaseVersion     = "1.7.0"
-)
+const mcpProtocolVersion = "2025-03-26"
 
 // MCP serves a stateless, read-only Model Context Protocol endpoint.
 // POST is JSON-RPC (initialize, tools/list, tools/call). GET describes the endpoint.
@@ -24,7 +22,7 @@ func (h *Handler) MCP(c *gin.Context) {
 	if c.Request.Method == http.MethodGet {
 		c.JSON(http.StatusOK, gin.H{
 			"name":        "cilikube",
-			"version":     releaseVersion,
+			"version":     cilikube.Version(),
 			"protocol":    mcpProtocolVersion,
 			"transport":   "streamable-http",
 			"read_only":   true,
@@ -65,15 +63,17 @@ func (h *Handler) MCP(c *gin.Context) {
 	}
 
 	var client *k8s.Client
+	var prom *service.PrometheusService
 	if req.Method == "tools/call" {
 		var ok bool
 		client, ok = k8s.GetClientFromQuery(c, h.manager)
+		prom = h.prom.ForCluster(k8s.RequestClusterID(c, h.manager), h.manager)
 		if !ok {
 			return
 		}
 	}
 
-	result, rpcErr := dispatchMCP(c.Request.Context(), req, client, h.prom, lang)
+	result, rpcErr := dispatchMCP(c.Request.Context(), req, client, prom, lang)
 	if rpcErr != nil {
 		writeRPCError(c, req.ID, rpcErr.Code, rpcErr.Message)
 		return
@@ -128,7 +128,7 @@ func dispatchMCP(ctx context.Context, req rpcRequest, client *k8s.Client, prom *
 			},
 			"serverInfo": map[string]any{
 				"name":    "cilikube",
-				"version": releaseVersion,
+				"version": cilikube.Version(),
 			},
 			"instructions": "CiliKube investigator tools are read-only. They cannot create, update, delete, scale, or exec. clusterId selects the cluster; the Bearer token is the logged-in user.",
 		}, nil

@@ -1,11 +1,13 @@
 import { useQuery } from '@tanstack/react-query'
 import { Puzzle } from 'lucide-react'
-import { apiGet } from '@/lib/api'
-import type { PluginManifest } from '@/pages/PluginFramePage'
+import { useTranslation } from 'react-i18next'
+import { usePlugins } from '@/lib/usePlugins'
+import { pluginTitle } from '@/lib/plugins'
 import { EMPTY_NAV_POLICY, getMyNavPolicy, type NavPolicy } from '@/api/nav'
 import { useAuth } from '@/store/auth'
 import {
   allNavGroups,
+  migrateNavGroupIds,
   navGroupsForSection,
   type NavGroup,
   type NavItem,
@@ -27,7 +29,7 @@ export type NavModel = {
 
 /** Drop the sidebar entries an admin has hidden for this user's roles. */
 export function applyPolicy(groups: NavGroup[], policy: NavPolicy): NavGroup[] {
-  const hiddenGroups = new Set(policy.hidden_groups)
+  const hiddenGroups = new Set(migrateNavGroupIds(policy.hidden_groups))
   const hiddenItems = new Set(policy.hidden_items)
   return groups
     .filter((group) => !hiddenGroups.has(group.titleKey))
@@ -41,31 +43,27 @@ export function applyPolicy(groups: NavGroup[], policy: NavPolicy): NavGroup[] {
  * the user's personal order and hiding.
  */
 export function useNavModel(section: NavSectionId): NavModel {
-  const { isAuthenticated, checkPermission, isViewerOnly, isAdmin } = useAuth()
+  const { user, isAuthenticated, checkPermission, isViewerOnly, isAdmin } = useAuth()
   const prefs = useNavPrefs()
 
   const policyQ = useQuery({
-    queryKey: ['nav-policy'],
+    queryKey: ['nav-policy', user?.id ?? user?.username],
     queryFn: getMyNavPolicy,
     enabled: isAuthenticated,
     staleTime: 60_000,
   })
   const policy = policyQ.data ?? EMPTY_NAV_POLICY
 
-  const pluginsQ = useQuery({
-    queryKey: ['plugins'],
-    queryFn: () => apiGet<PluginManifest[]>('/api/v1/plugins'),
-    enabled: isAuthenticated,
-    staleTime: 60_000,
-  })
+  const { i18n } = useTranslation()
+  const pluginsQ = usePlugins()
   const pluginGroup: NavGroup = {
     titleKey: 'nav.plugins',
     icon: Puzzle,
-    items: (pluginsQ.data || []).map(
+    items: pluginsQ.items.map(
       (plugin): NavItem => ({
         to: `/plugins/${plugin.id}`,
-        labelKey: plugin.title || plugin.name || plugin.id,
-        label: plugin.title || plugin.name || plugin.id,
+        labelKey: 'plugin.' + plugin.id,
+        label: pluginTitle(plugin, i18n.language),
         icon: Puzzle,
       }),
     ),
@@ -76,7 +74,7 @@ export function useNavModel(section: NavSectionId): NavModel {
       .map((group) => ({
         ...group,
         items: group.items.filter((item) => {
-          if (item.to.startsWith('/admin') || item.to === '/audit') return isAdmin
+          if (item.to.startsWith('/admin') || item.to === '/audit' || item.to === '/provision/rollouts') return isAdmin
           if (item.to === '/proxy') return !isViewerOnly
           if (item.resource) return checkPermission(item.resource, 'read')
           return true
@@ -89,8 +87,8 @@ export function useNavModel(section: NavSectionId): NavModel {
     sectionId === 'console' && pluginGroup.items.length ? [...groups, pluginGroup] : groups
 
   return {
-    authorized: withPlugins(authorize(allNavGroups), 'console'),
-    visible: applyNavPrefs(withPlugins(authorize(navGroupsForSection(section)), section), prefs),
+    authorized: policyQ.data ? authorize(withPlugins(allNavGroups, 'console')) : [],
+    visible: applyNavPrefs(authorize(withPlugins(navGroupsForSection(section), section)), prefs),
     prefs,
     policy,
   }

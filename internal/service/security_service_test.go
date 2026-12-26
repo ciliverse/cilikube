@@ -94,7 +94,11 @@ func TestSessionManagement(t *testing.T) {
 	memStore := store.NewMemoryStore()
 	securityService := NewSecurityService(memStore, config)
 
-	userID := uint(1)
+	user := &store.User{Username: "test", Email: "test@example.org", IsActive: true}
+	if err := memStore.CreateUser(user); err != nil {
+		t.Fatal(err)
+	}
+	userID := user.ID
 	ipAddress := "192.168.1.1"
 	userAgent := "Test Browser"
 
@@ -214,4 +218,60 @@ func TestSuspiciousActivityDetection(t *testing.T) {
 	}
 
 	t.Logf("Suspicious activity warnings: %v", warnings)
+}
+
+func TestPermissionPollDoesNotExtendSession(t *testing.T) {
+	cfg := &configs.Config{Security: configs.SecurityConfig{Session: configs.SessionConfig{IdleTimeout: time.Minute}}}
+	db := store.NewMemoryStore()
+	service := NewSecurityService(db, cfg)
+	if err := db.CreateUserSession(&store.UserSession{UserID: 42, SessionID: "live", IsActive: true, ExpiresAt: time.Now().Add(time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+	// The memory store initializes LastSeen when the session is created.
+	before, err := db.GetUserSession("live")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := service.CheckSessionID("live"); err != nil {
+		t.Fatal(err)
+	}
+	current, err := db.GetUserSession("live")
+	if err != nil || !current.LastSeen.Equal(before.LastSeen) {
+		t.Fatal("access checks must not refresh LastSeen")
+	}
+	cfg.Security.Session.IdleTimeout = time.Nanosecond
+	if err = service.CheckSessionID("live"); err == nil {
+		t.Fatal("idle session still active")
+	}
+}
+
+func TestConcurrentLoginsRespectSessionCap(t *testing.T) {
+	db := store.NewMemoryStore()
+	user := &store.User{Username: "cap", Email: "cap@example.org", IsActive: true}
+	if err := db.CreateUser(user); err != nil {
+		t.Fatal(err)
+	}
+	cfg := &configs.Config{}
+	cfg.Security.Session.MaxConcurrentSessions = 3
+	left, right := NewSecurityService(db, cfg), NewSecurityService(db, cfg)
+	const clients = 20
+	begin := make(chan struct{})
+	results := make(chan error, clients)
+	for i := range clients {
+		go func() {
+			<-begin
+			_, err := []*SecurityService{left, right}[i%2].CreateSession(user.ID, "127.0.0.1", "test")
+			results <- err
+		}()
+	}
+	close(begin)
+	for range clients {
+		if err := <-results; err != nil {
+			t.Fatal(err)
+		}
+	}
+	active, err := db.GetUserSessions(user.ID)
+	if err != nil || len(active) != cfg.Security.Session.MaxConcurrentSessions {
+		t.Fatalf("active sessions = %d, want %d, err = %v", len(active), cfg.Security.Session.MaxConcurrentSessions, err)
+	}
 }

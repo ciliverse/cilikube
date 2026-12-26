@@ -1,3 +1,4 @@
+import { useTranslation } from 'react-i18next'
 import { useEffect, useState, type ReactNode } from 'react'
 import { Button, Modal } from '@/components/ui'
 
@@ -11,6 +12,7 @@ type Props = {
   cancelLabel?: string
   danger?: boolean
   busy?: boolean
+  disabled?: boolean
   onConfirm: () => void | Promise<void>
   onClose: () => void
 }
@@ -20,13 +22,15 @@ export function ConfirmDialog({
   title,
   description,
   confirmText,
-  confirmLabel = 'Confirm',
-  cancelLabel = 'Cancel',
+  confirmLabel,
+  cancelLabel,
   danger = true,
   busy = false,
+  disabled = false,
   onConfirm,
   onClose,
 }: Props) {
+  const { t } = useTranslation()
   const [typed, setTyped] = useState('')
 
   useEffect(() => {
@@ -43,7 +47,7 @@ export function ConfirmDialog({
         {needMatch ? (
           <label className="block space-y-2">
             <span className="hud-label">
-              Type <span className="text-cyan">{confirmText}</span> to confirm
+              {t('delivery.type', { value: confirmText })}
             </span>
             <input
               className="hud-field text-base sm:text-[13px]"
@@ -63,16 +67,16 @@ export function ConfirmDialog({
             disabled={busy}
             onClick={onClose}
           >
-            {cancelLabel}
+            {cancelLabel ?? t('common.cancel')}
           </Button>
           <Button
             variant={danger ? 'danger' : 'primary'}
             type="button"
             className="min-h-11 w-full sm:min-h-0 sm:w-auto"
-            disabled={!matched || busy}
+            disabled={!matched || busy || disabled}
             onClick={() => void onConfirm()}
           >
-            {busy ? 'Working…' : confirmLabel}
+            {busy ? t('common.loading') : confirmLabel ?? t('common.confirm')}
           </Button>
         </div>
       </div>

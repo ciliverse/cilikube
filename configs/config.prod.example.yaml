@@ -77,6 +77,10 @@ security:
     log_api_calls: true
     log_admin_actions: true
     retention_days: 90
+    # Set true only after reviewing /api/v1/audit/maintenance and backups.
+    auto_prune: false
+    # HTTPS delivery uses CILIKUBE_AUDIT_WEBHOOK_URL and optional
+    # CILIKUBE_AUDIT_WEBHOOK_TOKEN, supplied outside this file.
 
 preferences:
   ui:
@@ -85,6 +89,19 @@ preferences:
     items_per_page: 20
     auto_refresh: true
     refresh_interval: 30
+
+# Exact kube-system images mapped to verified Kubernetes minor ranges.
+# Example entry under addon_ranges: 'registry.example.org/addon:v2': { min: '1.35', max: '1.36' }
+addon_ranges: {}
+
+# Map cluster IDs to complete OpenCost allocation URLs and namespaces to projects.
+opencost:
+  allocation_urls: {}
+  namespace_projects: {}
+
+# Map each cluster ID to a dedicated Loki base URL and optional tenant,
+# label mapping or HTTPS trace_url. Secrets stay out of this file.
+loki: {}
 
 prometheus:
   enabled: false
@@ -100,3 +117,15 @@ ai:
   api_key: ""
 
 clusters: []
+
+# 单点登录默认关闭。客户端密钥从 CILIKUBE_OIDC_CLIENT_SECRET 读取。
+# 可选 CILIKUBE_OIDC_REVOKE_TOKEN 用于接收组织的撤权通知。
+oidc:
+  enabled: false
+  name: OpenID Connect
+  issuer: https://identity.example.org
+  client_id: cilikube
+  redirect_url: https://console.example.org/login/oidc/callback
+  groups_claim: groups
+  scopes: [openid, profile, groups]
+  session_minutes: 15

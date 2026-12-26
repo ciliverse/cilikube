@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useEffectEvent, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Link, useNavigate, useSearchParams } from 'react-router-dom'
+import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import { AnimatePresence, motion } from 'framer-motion'
 import {
@@ -18,20 +18,13 @@ import {
 import { getAiStatus, streamAiChat, type AiChatMessage, type AiResourceRef } from '@/api/ai'
 import { AiComposer } from '@/components/AiComposer'
 import { AiSessionRow } from '@/components/AiSessionRow'
-import {
-  clearAiSessions,
-  createAiSession,
-  deleteAiSession,
-  displayChatTitle,
-  duplicateAiSession,
-  getAiSession,
-  groupAiSessions,
-  listAiSessions,
-  migrateEmptyChatTitles,
-  renameAiSession,
-  saveAiSession,
-  type AiSession,
-} from '@/lib/aiSessions'
+import { aiSessionStore, displayChatTitle, groupAiSessions, type AiSession } from '@/lib/aiSessions'
+import { resourceEvidenceLink, validInvestigation, validTarget, type InvestigationTarget } from '@/lib/aiEvidence'
+import { AiEvidence } from '@/components/AiEvidence'
+import { AiScopePicker } from '@/components/AiScopePicker'
+import { ResourceQueryNotice } from '@/components/ResourceQueryNotice'
+import { useAiAccess } from '@/hooks/useAiAccess'
+import { useAuth } from '@/store/auth'
 import {
   allAiSkills,
   deleteCustomSkill,
@@ -43,16 +36,16 @@ import {
   buildFleetFocusPrompt,
   buildFleetInspectPrompt,
   buildFleetTourStepPrompt,
-  buildFleetTourSummaryPrompt,
+  buildFleetTourDraft,
   buildInvestigatePrompt,
   fleetIssueScore,
   parseFleetFocus,
   parseFleetInspectSearch,
   parseFleetTourSearch,
-  clusterContextReady,
   parseInvestigateSearch,
   resourceRefLabel,
 } from '@/lib/aiInvestigate'
+import { useStoredFlag } from '@/hooks/useStoredFlag'
 import { shouldSkipEnterAnim } from '@/lib/motionPrefs'
 import { useCluster } from '@/store/cluster'
 import { useNamespace } from '@/store/namespace'
@@ -73,13 +66,35 @@ function useIsDesktopHistory() {
 }
 
 export function AiChatPage() {
+  const { user } = useAuth()
+  const { clusterId, clusterError } = useCluster()
+  const { access, authorized, allowed, pending } = useAiAccess()
+  const { t } = useTranslation()
+  if (pending) return <p className="p-6">{t('common.loading')}</p>
+  if (!user || !authorized) return <div className="mx-auto flex h-full max-w-xl flex-col items-center justify-center gap-4 p-5">
+    <Activity size={24} className="text-cyan"/>
+    <h2 className="text-lg font-semibold">{t('ai.investigateLabel')}</h2>
+    <ResourceQueryNotice query={access} />
+    {!access.isError && <p className="text-center text-sm text-text-dim">
+      {t(clusterError ? 'resourceList.failed' : clusterId ? 'investigation.fullAccess' : 'topology.pickCluster')}
+    </p>}
+    <AiScopePicker />
+    <Link to="/fleet" className="text-sm text-cyan hover:underline">{t('nav.fleet')}</Link>
+  </div>
+  const account = JSON.stringify([user.id, user.username])
+  return <ScopedChat key={JSON.stringify([account, clusterId, [...allowed].sort()])} account={account} allowed={allowed}/>
+}
+
+function ScopedChat({ account, allowed }: { account: string; allowed: string[] }) {
   const { t, i18n } = useTranslation()
   const lang = i18n.language
   const emptyTitle = t('ai.newChat')
-  const { clusterId, activeCluster, setClusterId, switchCluster, switching } = useCluster()
+  const { clusterId, activeCluster, switching } = useCluster()
+  const { token } = useAuth()
+  const store = aiSessionStore(account, clusterId, allowed)
   const { namespace, setNamespace } = useNamespace()
   const navigate = useNavigate()
-  const [searchParams] = useSearchParams()
+  const location = useLocation()
   const skipMotion = shouldSkipEnterAnim()
   const statusQ = useQuery({
     queryKey: ['ai-status'],
@@ -87,214 +102,85 @@ export function AiChatPage() {
     refetchInterval: 30_000,
   })
 
-  const [sessions, setSessions] = useState<AiSession[]>(() => migrateEmptyChatTitles())
-  const [activeId, setActiveId] = useState<string>(() => migrateEmptyChatTitles()[0]?.id || '')
-  const [messages, setMessages] = useState<AiChatMessage[]>(
-    () => migrateEmptyChatTitles()[0]?.messages || [],
-  )
+  const [sessions, setSessions] = useState<AiSession[]>(() => store.listAiSessions())
+  const [activeId, setActiveId] = useState(sessions[0]?.id || '')
+  const [messages, setMessages] = useState<AiChatMessage[]>(sessions[0]?.messages || [])
   const [input, setInput] = useState('')
+  const [prepared, setPrepared] = useState<{
+    prompt: string; title: string; investigation?: InvestigationTarget
+  }>()
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState('')
-  const [skills, setSkills] = useState<AiSkillDef[]>(() => allAiSkills(lang))
+  const [skills, setSkills] = useState<AiSkillDef[]>(() => allAiSkills(account, lang))
 
   useEffect(() => {
-    setSkills(allAiSkills(lang))
-  }, [lang])
-
-  useEffect(() => {
-    setSessions(migrateEmptyChatTitles())
-  }, [lang])
+    setSkills(allAiSkills(account, lang))
+  }, [lang, account])
   const isDesktop = useIsDesktopHistory()
-  const [historyOpen, setHistoryOpen] = useState(() => {
-    try {
-      const saved = localStorage.getItem('cilikube_ai_rail')
-      if (saved === '0') return false
-      if (saved === '1') return true
-    } catch {
-      /* ignore */
-    }
-    return typeof window !== 'undefined' ? window.matchMedia('(min-width: 1024px)').matches : true
-  })
-
-  const toggleHistory = () => {
-    setHistoryOpen((v) => {
-      const next = !v
-      try {
-        localStorage.setItem('cilikube_ai_rail', next ? '1' : '0')
-      } catch {
-        /* ignore */
-      }
-      return next
-    })
+  const [railOpen, setRailOpen] = useStoredFlag('cilikube_ai_rail', true)
+  const [drawerOpen, setDrawerOpen] = useState(false)
+  const historyOpen = isDesktop ? railOpen : drawerOpen
+  const setHistoryOpen = (open: boolean) => {
+    if (isDesktop) setRailOpen(open)
+    else setDrawerOpen(open)
   }
+  const closeHistory = () => setHistoryOpen(false)
 
-  const closeHistory = () => {
-    setHistoryOpen(false)
-    try {
-      localStorage.setItem('cilikube_ai_rail', '0')
-    } catch {
-      /* ignore */
+  useEffect(() => {
+    if (isDesktop) setDrawerOpen(false)
+    if (!drawerOpen) return
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setDrawerOpen(false)
     }
-  }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [drawerOpen, isDesktop])
 
   const bottomRef = useRef<HTMLDivElement>(null)
   const abortRef = useRef<AbortController | null>(null)
-  /** Skip one persist after hydrating another session (avoids writing A’s messages into B). */
-  const skipPersistRef = useRef(false)
-  /** Consume resource-page / inspect deep-link (prompt + optional ns/cluster + auto). */
-  const investigateJobRef = useRef<{
-    prompt: string
-    namespaceOverride?: string
-    titleHint: string
-    auto: boolean
-    /** Switch to this cluster before sending (fleet inspect). */
-    clusterId?: string
-  } | null>(null)
-  /** Fleet-wide serial inspect (`?tour=1`). */
-  const fleetTourPendingRef = useRef<{ auto: boolean } | null>(null)
-  const fleetTourCancelRef = useRef(false)
-  const fleetTourRunningRef = useRef(false)
-
-  const ready = Boolean(statusQ.data?.ready)
+  const ready = Boolean(statusQ.data?.ready && !switching)
   const isEmpty = messages.length === 0
 
-  const refreshSessions = useCallback(() => setSessions(listAiSessions()), [])
-
-  const hydrateSession = useCallback((id: string, nextMessages: AiChatMessage[]) => {
-    skipPersistRef.current = true
-    setActiveId(id)
-    setMessages(nextMessages)
-    setErr('')
-    setInput('')
+  useEffect(() => () => {
+    abortRef.current?.abort()
+    abortRef.current = null
   }, [])
 
-  const ensureSession = useCallback((): string => {
-    if (activeId && getAiSession(activeId)) return activeId
-    const s = createAiSession({
-      clusterId: clusterId || undefined,
-      clusterName: activeCluster?.name,
-      emptyTitle,
-    })
-    hydrateSession(s.id, [])
-    refreshSessions()
-    return s.id
-  }, [activeId, clusterId, activeCluster?.name, emptyTitle, hydrateSession, refreshSessions])
-
   useEffect(() => {
-    if (!activeId) {
-      const s = createAiSession({
-        clusterId: clusterId || undefined,
-        clusterName: activeCluster?.name,
-        emptyTitle,
-      })
-      hydrateSession(s.id, [])
-      refreshSessions()
+    if (messages.at(-1)?.investigation) {
+      // Start at the conclusion, even if a long report fills several screens.
+      bottomRef.current?.previousElementSibling?.scrollIntoView({ block: 'start' })
+    } else {
+      bottomRef.current?.scrollIntoView({ behavior: skipMotion ? 'auto' : 'smooth' })
     }
-  }, [activeId, clusterId, activeCluster?.name, emptyTitle, hydrateSession, refreshSessions])
-
-  // Resource page → /ai?investigate=1&kind=&name=&namespace=
-  // Fleet card → /ai?inspect=1&cluster=&name=&focus=
-  // Fleet tour → /ai?tour=1
-  useEffect(() => {
-    const tour = parseFleetTourSearch(searchParams)
-    if (tour) {
-      fleetTourPendingRef.current = { auto: tour.auto }
-      navigate('/ai', { replace: true })
-      return
-    }
-    const fleet = parseFleetInspectSearch(searchParams)
-    if (fleet) {
-      const auto = searchParams.get('auto') !== '0'
-      const focus = parseFleetFocus(searchParams)
-      investigateJobRef.current = {
-        prompt: focus
-          ? buildFleetFocusPrompt(fleet.clusterName, focus, lang)
-          : buildFleetInspectPrompt(fleet.clusterName, lang),
-        titleHint: focus
-          ? `${fleet.clusterName} · ${focus === 'unhealthy' ? t('ai.unhealthyPods') : t('fleet.warnings')}`
-          : fleet.clusterName,
-        auto,
-        clusterId: fleet.clusterId,
-      }
-      if (fleet.clusterId && !clusterContextReady(fleet.clusterId, clusterId, activeCluster)) {
-        setClusterId(fleet.clusterId)
-      }
-      navigate('/ai', { replace: true })
-      return
-    }
-    const target = parseInvestigateSearch(searchParams)
-    if (!target) return
-    const auto = searchParams.get('auto') !== '0'
-    investigateJobRef.current = {
-      prompt: buildInvestigatePrompt(target, lang),
-      namespaceOverride: target.namespace,
-      titleHint: resourceRefLabel(target),
-      auto,
-    }
-    navigate('/ai', { replace: true })
-  }, [searchParams, navigate, clusterId, activeCluster?.name, setClusterId, lang, t])
-
-  useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: skipMotion ? 'auto' : 'smooth' })
   }, [messages, busy, skipMotion])
 
-  useEffect(() => {
-    if (skipPersistRef.current) {
-      skipPersistRef.current = false
-      return
-    }
-    if (!activeId || busy) return
-    const cur = getAiSession(activeId)
-    if (!cur) return
-    saveAiSession({
-      ...cur,
-      messages,
-      clusterId: clusterId || cur.clusterId,
-      clusterName: activeCluster?.name || cur.clusterName,
-    })
-    refreshSessions()
-  }, [messages, activeId, busy, clusterId, activeCluster?.name, refreshSessions])
+  const evidence = useMemo(() => mergeRefs([], messages.flatMap(messageResources)), [messages])
+  const refreshSessions = () => setSessions(store.listAiSessions())
 
-  const evidence = useMemo(() => {
-    const refs: AiResourceRef[] = []
-    const seen = new Set<string>()
-    for (const m of messages) {
-      for (const r of m.resources || []) {
-        const k = r.href + (r.console || '')
-        if (seen.has(k)) continue
-        seen.add(k)
-        refs.push(r)
-      }
-    }
-    return refs
-  }, [messages])
-
-  const stopGeneration = useCallback(() => {
-    fleetTourCancelRef.current = true
+  const stop = () => {
     abortRef.current?.abort()
     abortRef.current = null
     setBusy(false)
-  }, [])
+    setMessages(current => current.map(m => m.tools?.some(tool => tool.ok === undefined)
+      ? { ...m, tools: m.tools.filter(tool => tool.ok !== undefined) } : m))
+  }
 
-  const startNew = () => {
-    stopGeneration()
-    const s = createAiSession({
-      clusterId: clusterId || undefined,
-      clusterName: activeCluster?.name,
-      emptyTitle,
-    })
-    hydrateSession(s.id, [])
+  const hydrateSession = (session?: AiSession) => {
+    stop()
+    setActiveId(session?.id || '')
+    setMessages(session?.messages || [])
+    setErr('')
+    setInput('')
+    setPrepared(undefined)
     if (!isDesktop) closeHistory()
     refreshSessions()
   }
 
+  const startNew = () => hydrateSession()
+
   const selectSession = (id: string) => {
-    if (id === activeId) return
-    const s = getAiSession(id)
-    if (!s) return
-    stopGeneration()
-    hydrateSession(id, s.messages || [])
-    if (!isDesktop) closeHistory()
+    if (id !== activeId) hydrateSession(store.getAiSession(id))
   }
 
   const sessionGroups = useMemo(
@@ -310,299 +196,219 @@ export function AiChatPage() {
   )
 
   const removeSession = (id: string) => {
-    const cur = getAiSession(id)
-    const label = displayChatTitle(cur?.title, t('ai.thisChat'))
+    const label = displayChatTitle(store.getAiSession(id)?.title, t('ai.thisChat'))
     if (!window.confirm(t('ai.deleteChatConfirm', { title: label }))) return
-    stopGeneration()
-    deleteAiSession(id)
-    const rest = listAiSessions()
-    refreshSessions()
-    if (id === activeId) {
-      if (rest[0]) {
-        hydrateSession(rest[0].id, rest[0].messages || [])
-      } else {
-        startNew()
-      }
-    }
+    store.deleteAiSession(id)
+    if (id === activeId) hydrateSession(store.listAiSessions()[0])
+    else refreshSessions()
   }
 
   const renameSession = (id: string, title: string) => {
-    renameAiSession(id, title)
+    store.renameAiSession(id, title)
     refreshSessions()
   }
 
   const duplicateSession = (id: string) => {
-    const copy = duplicateAiSession(id, {
-      emptyTitle,
-      copySuffix: t('ai.copySuffix'),
-    })
-    if (!copy) return
-    stopGeneration()
-    hydrateSession(copy.id, copy.messages || [])
-    refreshSessions()
-    if (!isDesktop) closeHistory()
+    const copy = store.duplicateAiSession(id, { emptyTitle, copySuffix: t('ai.copySuffix') })
+    if (copy) hydrateSession(copy)
   }
 
   const clearAllSessions = () => {
-    if (!sessions.length) return
-    if (!window.confirm(t('ai.clearAllConfirm', { count: sessions.length }))) return
-    stopGeneration()
-    clearAiSessions()
-    refreshSessions()
+    if (!sessions.length || !window.confirm(t('ai.clearAllConfirm', { count: sessions.length }))) return
+    store.clearAiSessions()
     startNew()
   }
 
-  const stop = () => {
-    stopGeneration()
+  type Request = {
+    question: string
+    namespace: string
+    investigation?: InvestigationTarget
+    clusterId: string
+    clusterName?: string
+    skillId?: string
+  }
+
+  async function runTurn(request: Request, previous: AiChatMessage[], ac: AbortController) {
+    const history = [...previous, { role: 'user' as const, content: request.question, clusterId: request.clusterId }]
+    let answer: AiChatMessage = {
+      role: 'assistant', content: '', tools: [], resources: [], clusterId: request.clusterId,
+      clusterName: request.clusterName, namespace: request.namespace, at: new Date().toISOString(),
+    }
+    const patch = (part: Partial<AiChatMessage>) => {
+      if (ac.signal.aborted) return
+      answer = { ...answer, ...part }
+      setMessages([...history, answer])
+    }
+    patch({})
+    await streamAiChat(
+      history.filter(m => m.clusterId === request.clusterId && m.content).map(m => ({ role: m.role, content: m.content })),
+      { clusterId: request.clusterId, token, namespace: request.namespace, investigate: request.investigation,
+        skillId: request.skillId, language: lang, signal: ac.signal },
+      {
+        onToolCall: name => patch({ tools: [...(answer.tools || []), { name }] }),
+        onToolResult: (name, ok) => {
+          const tools = [...(answer.tools || [])]
+          const i = tools.map(tool => tool.name).lastIndexOf(name)
+          if (i >= 0) tools[i] = { name, ok }
+          else tools.push({ name, ok })
+          patch({ tools })
+        },
+        onResources: items => patch({ resources: mergeRefs(answer.resources || [], items) }),
+        onInvestigation: investigation => patch({ investigation }),
+        onMessage: content => patch({ content }),
+        onError: message => patch({ content: t('ai.errorPrefix', { message }) }),
+      },
+    )
+    if (!answer.content && !ac.signal.aborted) patch({ content: t('ai.requestFailed') })
+    return [...history, answer]
   }
 
   const send = async (
-    text?: string,
-    skillId?: string,
-    opts?: {
-      baseMessages?: AiChatMessage[]
-      namespaceOverride?: string
-      sessionId?: string
-      /** Skip in-flight guard (e.g. resource-page investigate after stop). */
-      force?: boolean
-    },
-  ): Promise<AiChatMessage[] | undefined> => {
-    const content = (text ?? input).trim()
-    if (!content) return undefined
-    if (busy && !opts?.force) {
-      setErr(t('ai.stopBeforeSend'))
-      return undefined
-    }
-    if (!ready) {
-      setErr(statusQ.isError ? t('ai.connectFailed') : t('ai.unavailable'))
-      return undefined
-    }
-
-    if (!opts?.sessionId) ensureSession()
-    setErr('')
-    setInput('')
-
-    const prior = opts?.baseMessages ?? messages
-    const history = [...prior, { role: 'user' as const, content }]
-    setMessages(history)
-    setBusy(true)
-
-    let assistant: AiChatMessage = { role: 'assistant', content: '', tools: [], resources: [] }
-    setMessages([...history, assistant])
-
-    abortRef.current?.abort()
+    text: string, skillId?: string,
+    options?: { title: string; namespace: string; investigation?: InvestigationTarget; tour?: boolean },
+  ) => {
+    const question = text.trim()
+    if (!question && !options?.tour) return
+    if (abortRef.current) return setErr(t('ai.stopBeforeSend'))
+    if (!ready) return setErr(statusQ.isError ? t('ai.connectFailed') : t('ai.unavailable'))
     const ac = new AbortController()
     abortRef.current = ac
-
-    const ns =
-      opts?.namespaceOverride !== undefined
-        ? opts.namespaceOverride
-        : !namespace || namespace === 'all'
-          ? ''
-          : namespace
-
-    const patchAssistant = (fn: (m: AiChatMessage) => AiChatMessage) => {
-      assistant = fn(assistant)
-      setMessages([...history, assistant])
+    setBusy(true)
+    setErr('')
+    setInput('')
+    setPrepared(undefined)
+    let session = options ? undefined : store.getAiSession(activeId)
+    const persist = (next: AiChatMessage[]) => {
+      if (ac.signal.aborted) return
+      if (!session) {
+        session = store.createAiSession({ clusterName: activeCluster?.name })
+        if (options?.title) session = { ...session, title: options.title, titleCustom: true }
+      } else {
+        // A different tab may have renamed or deleted this conversation.
+        const fresh = store.getAiSession(session.id)
+        if (!fresh) return
+        session = fresh
+      }
+      store.saveAiSession({ ...session, messages: next })
+      setActiveId(session.id)
+      setMessages(next)
+      refreshSessions()
     }
 
     try {
-      await streamAiChat(
-        history.map((m) => ({ role: m.role, content: m.content })),
-        {
-          namespace: ns,
-          skillId,
-          language: lang,
-          signal: ac.signal,
-        },
-        {
-          onToolCall: (name) => {
-            patchAssistant((m) => ({
-              ...m,
-              tools: [...(m.tools || []), { name, ok: undefined }],
-            }))
-          },
-          onToolResult: (name, ok, toolContent) => {
-            patchAssistant((m) => {
-              const tools = [...(m.tools || [])]
-              const idx = tools.map((t) => t.name).lastIndexOf(name)
-              if (idx >= 0) tools[idx] = { name, ok, content: toolContent }
-              else tools.push({ name, ok, content: toolContent })
-              return { ...m, tools }
-            })
-          },
-          onResources: (items) => {
-            patchAssistant((m) => ({ ...m, resources: mergeRefs(m.resources || [], items) }))
-          },
-          onMessage: (msg) => patchAssistant((m) => ({ ...m, content: msg })),
-          onError: (message) => {
-            setErr(message)
-            patchAssistant((m) => ({
-              ...m,
-              content: m.content || t('ai.errorPrefix', { message }),
-            }))
-          },
-        },
-      )
-    } catch (e: any) {
-      if (e?.name !== 'AbortError') setErr(e?.message || t('ai.requestFailed'))
-      else return undefined
-    } finally {
-      setBusy(false)
-    }
-    return [...history, assistant]
-  }
-
-  // Run pending investigate/inspect job after AI is ready (and cluster switch settles).
-  useEffect(() => {
-    const job = investigateJobRef.current
-    if (!job) return
-    if (statusQ.isLoading || switching) return
-    if (!clusterContextReady(job.clusterId, clusterId, activeCluster)) return
-
-    investigateJobRef.current = null
-    if (job.namespaceOverride) setNamespace(job.namespaceOverride)
-
-    abortRef.current?.abort()
-    abortRef.current = null
-    setBusy(false)
-    const s = createAiSession({
-      clusterId: clusterId || undefined,
-      clusterName: activeCluster?.name,
-      emptyTitle,
-    })
-    hydrateSession(s.id, [])
-    renameAiSession(
-      s.id,
-      `${job.clusterId ? t('ai.inspectLabel') : t('ai.investigateLabel')} · ${job.titleHint}`,
-    )
-    refreshSessions()
-    if (!isDesktop) closeHistory()
-
-    if (job.auto) {
-      if (!ready) {
-        setInput(job.prompt)
-        setErr(statusQ.isError ? t('ai.connectFailed') : t('ai.unavailable'))
+      if (!options?.tour) {
+        persist(await runTurn({
+          question, namespace: options?.namespace ?? namespace, clusterId, clusterName: activeCluster?.name,
+          skillId, investigation: options?.investigation,
+        }, options ? [] : messages, ac))
         return
       }
-      void send(job.prompt, undefined, {
-        baseMessages: [],
-        namespaceOverride: job.namespaceOverride || '',
-        sessionId: s.id,
-        force: true,
-      })
-      return
-    }
-    setInput(job.prompt)
-    // job consumed via ref; deps only gate "when AI/cluster settles"
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- run once per queued investigate job
-  }, [
-    ready,
-    statusQ.isLoading,
-    statusQ.isError,
-    switching,
-    clusterId,
-    activeCluster?.name,
-    activeCluster?.id,
-    isDesktop,
-    setNamespace,
-    hydrateSession,
-    refreshSessions,
-  ])
 
-  // Fleet tour: serial inspect across reachable clusters, then summary.
-  useEffect(() => {
-    const pending = fleetTourPendingRef.current
-    if (!pending || fleetTourRunningRef.current) return
-    if (statusQ.isLoading) return
-
-    fleetTourPendingRef.current = null
-    fleetTourRunningRef.current = true
-    fleetTourCancelRef.current = false
-
-    void (async () => {
-      try {
-        const summary = await getFleetSummary()
-        const reachable = [...(summary.clusters || [])]
-          .filter((c) => c.reachable && c.id)
-          .sort((a, b) => fleetIssueScore(b) - fleetIssueScore(a))
-        const targets = reachable.slice(0, 8).map((c) => ({ id: c.id, name: c.name }))
-
-        if (!targets.length) {
-          setErr(t('ai.noReachableClusters'))
-          return
-        }
-
-        abortRef.current?.abort()
+      // A fleet tour never changes the selected cluster. Each turn carries
+      // only its own cluster context. Build the aggregate locally.
+      const summary = await getFleetSummary(ac.signal)
+      if (ac.signal.aborted) return
+      const targets = (summary.clusters || []).filter(c => c.reachable && allowed.includes(c.id))
+        .sort((a, b) => fleetIssueScore(b) - fleetIssueScore(a)).slice(0, 8)
+      if (!targets.length) return setErr(t('ai.noReachableClusters'))
+      options.title = t('ai.fleetHealth', { count: targets.length })
+      let base: AiChatMessage[] = []
+      for (const [i, c] of targets.entries()) {
+        base = await runTurn({
+          question: buildFleetTourStepPrompt(c.name, i + 1, targets.length, lang),
+          clusterId: c.id, clusterName: c.name, namespace: '',
+        }, base, ac)
+        if (ac.signal.aborted) return
+        persist(base)
+      }
+      const count = (n?: number, truncated?: boolean) => n == null ? '—' : (truncated ? '≥ ' : '') + n
+      const lines = targets.map(c => t('investigation.fleetRow', {
+        name: c.name, pods: count(c.unhealthy_pods, c.pods_truncated), events: count(c.warning_events, c.events_truncated),
+      }))
+      persist([...base, { role: 'assistant', content: [t('investigation.fleetSummary'), ...lines].join('\n') }])
+    } catch (e) {
+      if (!ac.signal.aborted) setErr(e instanceof Error ? e.message : t('ai.requestFailed'))
+    } finally {
+      if (abortRef.current === ac) {
         abortRef.current = null
         setBusy(false)
-
-        const s = createAiSession({
-          clusterId: targets[0].id,
-          clusterName: targets[0].name,
-          emptyTitle,
-        })
-        hydrateSession(s.id, [])
-        renameAiSession(
-          s.id,
-          `${t('ai.fleetHealth', { count: targets.length })}${reachable.length > targets.length ? '+' : ''}`,
-        )
-        refreshSessions()
-        if (!isDesktop) closeHistory()
-
-        if (!pending.auto || !ready) {
-          setInput(buildFleetTourSummaryPrompt(targets.map((c) => c.name), lang))
-          setErr(statusQ.isError ? t('ai.connectFailed') : t('ai.unavailable'))
-          return
-        }
-
-        let base: AiChatMessage[] = []
-        for (let i = 0; i < targets.length; i++) {
-          if (fleetTourCancelRef.current) break
-          const c = targets[i]
-          await switchCluster(c.id)
-          if (fleetTourCancelRef.current) break
-          const next = await send(
-            buildFleetTourStepPrompt(c.name, i + 1, targets.length, lang),
-            undefined,
-            {
-              baseMessages: base,
-              namespaceOverride: '',
-              sessionId: s.id,
-              force: true,
-            },
-          )
-          if (!next) break
-          base = next
-        }
-
-        if (!fleetTourCancelRef.current && base.length > 0) {
-          await send(buildFleetTourSummaryPrompt(targets.map((c) => c.name), lang), undefined, {
-            baseMessages: base,
-            namespaceOverride: '',
-            sessionId: s.id,
-            force: true,
-          })
-        }
-      } catch (e: any) {
-        if (!fleetTourCancelRef.current) {
-          setErr(e?.message || t('ai.requestFailed'))
-        }
-      } finally {
-        fleetTourRunningRef.current = false
       }
-    })()
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- one-shot tour kickoff
-  }, [ready, statusQ.isLoading, statusQ.isError, isDesktop, hydrateSession, refreshSessions, switchCluster])
+    }
+  }
 
+  const openRequest = useEffectEvent(() => {
+    const params = new URLSearchParams(location.search)
+    const tour = parseFleetTourSearch(params)
+    const fleet = parseFleetInspectSearch(params)
+    const target = parseInvestigateSearch(params)
+    const forwarded = location.state?.aiQuestion
+    const draft = typeof forwarded === 'string' ? forwarded : params.get('q')
+    if (!target && !fleet && !tour && draft === null) return
+    navigate('/ai', { replace: true })
+    startNew()
+    if (!target && !fleet && !tour) {
+      setInput(draft || '')
+      return
+    }
+    let title = ''
+    let prompt = ''
+    let investigation: InvestigationTarget | undefined
+    let auto = params.get('auto') === '1'
+    if (tour) {
+      prompt = buildFleetTourDraft(lang)
+    } else if (fleet) {
+      if (fleet.clusterId !== clusterId) return setErr(t('searchPage.missing'))
+      const focus = parseFleetFocus(params)
+      const display = activeCluster?.name || clusterId
+      prompt = focus ? buildFleetFocusPrompt(display, focus, lang) : buildFleetInspectPrompt(display, lang)
+      title = t('ai.inspectLabel') + ' · ' + display
+    } else if (target) {
+      if (target.kind === 'Pod' || target.kind === 'Deployment') {
+        investigation = { kind: target.kind, name: target.name, namespace: target.namespace || '', uid: target.uid }
+        if (!validTarget(investigation)) return setErr(t('searchPage.missing'))
+      }
+      // Only pinned, structured targets can trigger automatic resource reads.
+      auto = auto && target.clusterId === clusterId && !!investigation?.uid
+      prompt = buildInvestigatePrompt(target, lang)
+      title = t('ai.investigateLabel') + ' · ' + resourceRefLabel(target)
+      if (target.namespace) setNamespace(target.namespace)
+    }
+    if (auto && ready) {
+      void send(prompt, undefined, { title, namespace: target?.namespace || '', investigation, tour: !!tour })
+    } else {
+      setInput(prompt)
+      if (target) {
+        const pinned = target.clusterId === clusterId && investigation?.uid ? investigation : undefined
+        setPrepared({ prompt, title, investigation: pinned })
+      }
+      if (!ready) setErr(statusQ.isError ? t('ai.connectFailed') : t('ai.unavailable'))
+    }
+  })
+
+  useEffect(() => {
+    if (statusQ.isLoading || switching) return
+    // Cancel an abandoned navigation before opening an SSE connection.
+    let cancelled = false
+    queueMicrotask(() => { if (!cancelled) openRequest() })
+    return () => { cancelled = true }
+  }, [location.key, statusQ.isLoading, switching])
   const startSkills = useMemo(() => skills.filter((s) => s.group === 'combo').slice(0, 3), [skills])
+  const pinned = prepared && prepared.prompt === input && prepared.investigation?.namespace === namespace
+    ? prepared.investigation : undefined
+  const composerHint = prepared && input
+    ? t(pinned ? 'investigation.pinned' : 'investigation.plainDraft')
+    : statusQ.data?.provider?.toLowerCase() === 'openai' && ready ? t('investigation.providerHint') : undefined
 
   const composer = (
     <AiComposer
       value={input}
+      hint={composerHint}
       onChange={setInput}
       onSend={(text, skillId) => {
-        void send(typeof text === 'string' ? text : input, skillId)
+        const question = typeof text === 'string' ? text : input
+        const structured = !skillId && pinned && prepared && question === prepared.prompt
+          ? { title: prepared.title, namespace, investigation: pinned } : undefined
+        void send(question, skillId, structured)
       }}
       onStop={stop}
       busy={busy}
@@ -612,39 +418,34 @@ export function AiChatPage() {
       skills={skills}
       landing={isEmpty}
       onSaveCustomSkill={(input) => {
-        const saved = upsertCustomSkill(input, lang)
-        if (saved) setSkills(allAiSkills(lang))
+        const saved = upsertCustomSkill(account, input, lang)
+        if (saved) setSkills(allAiSkills(account, lang))
         return saved
       }}
       onDeleteCustomSkill={(id) => {
-        if (deleteCustomSkill(id)) setSkills(allAiSkills(lang))
+        if (deleteCustomSkill(account, id)) setSkills(allAiSkills(account, lang))
       }}
     />
   )
 
-  const historyRail = (onClose?: () => void) => (
+  const historyRail = (
     <div className="ai-ops-rail">
       <div className="ai-ops-rail-head">
         <div className="ai-ops-rail-title">{t('ai.chats')}</div>
-        <div className="ai-ops-rail-actions">
-          <button type="button" className="ai-ops-icon-btn" onClick={startNew} title={t('ai.newChat')}>
-            <MessageSquarePlus className="h-4 w-4" />
-          </button>
-          {onClose ? (
-            <button
-              type="button"
-              className="ai-ops-icon-btn"
-              onClick={onClose}
-              title={t('ai.closeHistory')}
-              aria-label={t('ai.closeHistory')}
-            >
-              <X className="h-4 w-4" />
-            </button>
-          ) : null}
-        </div>
+        <button
+          type="button"
+          className="shell-icon"
+          onClick={closeHistory}
+          title={t('ai.closeHistory')}
+          aria-label={t('ai.closeHistory')}
+        >
+          {isDesktop ? <PanelLeftClose /> : <X />}
+        </button>
       </div>
 
+      <p className="mx-3 mb-3 text-[11px] leading-relaxed text-text-dim">{t('investigation.scopeHint')}</p>
       <button type="button" className="ai-ops-new" onClick={startNew}>
+        <MessageSquarePlus className="h-4 w-4" />
         {t('ai.newChat')}
       </button>
 
@@ -683,13 +484,11 @@ export function AiChatPage() {
 
   return (
     <div className={cn('ai-ops', isEmpty && 'is-landing', historyOpen && 'rail-open')}>
-      <div className="ai-ops-atmosphere" aria-hidden />
-
       <aside
         className={cn('ai-ops-aside', historyOpen ? 'is-open' : 'is-closed')}
-        aria-hidden={!historyOpen || !isDesktop}
+        inert={!historyOpen || !isDesktop}
       >
-        {historyRail(closeHistory)}
+        {isDesktop && historyRail}
       </aside>
 
       <AnimatePresence>
@@ -711,32 +510,36 @@ export function AiChatPage() {
               exit={{ x: '-100%' }}
               transition={{ type: 'tween', duration: 0.2 }}
             >
-              {historyRail(closeHistory)}
+              {historyRail}
             </motion.aside>
           </>
         ) : null}
       </AnimatePresence>
 
       <section className="ai-ops-stage">
-        <div className="ai-ops-toolbar">
-          <button
-            type="button"
-            className="ai-ops-icon-btn ai-ops-history-btn"
-            onClick={toggleHistory}
-            aria-label={historyOpen ? t('ai.closeHistory') : t('ai.openHistory')}
-            aria-expanded={historyOpen}
-          >
-            {historyOpen && isDesktop ? <PanelLeftClose className="h-4 w-4" /> : <History className="h-4 w-4" />}
-          </button>
-        </div>
+        {(!historyOpen || !isDesktop) && (
+          <div className="ai-ops-toolbar">
+            <button
+              type="button"
+              className="shell-icon ai-ops-history-btn"
+              onClick={() => setHistoryOpen(true)}
+              aria-label={t('ai.openHistory')}
+              title={t('ai.openHistory')}
+              aria-expanded={historyOpen}
+            >
+              <History />
+            </button>
+          </div>
+        )}
 
-        {!ready ? (
+        {!ready && !statusQ.isLoading ? (
           <div className="ai-ops-banner">{t('ai.unavailable')}</div>
         ) : null}
 
         {isEmpty ? (
           <div className="ai-ops-empty">
             <div className="ai-ops-empty-core">
+              <img src="/favicon.svg" alt="" className="ai-ops-mark" />
               <h2 className="ai-ops-hero-title">{t('ai.heroTitle')}</h2>
               <p className="ai-ops-start-lead">{t('ai.heroSub')}</p>
               <div className="ai-ops-start-list">
@@ -794,9 +597,19 @@ export function AiChatPage() {
 function MessageBlock({ message, pending }: { message: AiChatMessage; pending?: boolean }) {
   const { t } = useTranslation()
   const user = message.role === 'user'
+  const resources = messageResources(message)
+  const report = message.investigation
+  const verified = report && validInvestigation(report, message.clusterId || '')
   return (
     <div className={cn('ai-ops-msg', user ? 'is-user' : 'is-bot')}>
-      <div className="ai-ops-bubble">
+      <div className={cn('ai-ops-bubble', verified && 'w-full')}>
+        {!user && !verified && message.clusterId ? (
+          <div className="mb-2 break-all text-xs text-text-dim">
+            {message.clusterName || message.clusterId}
+            {message.namespace && ' / ' + message.namespace}
+            {message.at && ' · ' + new Date(message.at).toLocaleString()}
+          </div>
+        ) : null}
         {message.tools?.length ? (
           <div className="ai-ops-tools">
             {message.tools.map((tool, ti) => (
@@ -811,12 +624,13 @@ function MessageBlock({ message, pending }: { message: AiChatMessage; pending?: 
             ))}
           </div>
         ) : null}
-        <div className="ai-ops-text">
-          {message.content || (pending ? <span className="ai-ops-typing">{t('ai.typing')}</span> : '')}
-        </div>
-        {message.resources?.length ? (
+        {verified ? <AiEvidence report={report} clusterName={message.clusterName} content={message.content} pending={pending}/>
+          : <div className="ai-ops-text">
+            {message.content || (pending ? <span className="ai-ops-typing">{t('ai.typing')}</span> : '')}
+          </div>}
+        {resources.length ? (
           <div className="ai-ops-cards">
-            {message.resources.map((r) => (
+            {resources.map((r) => (
               <ResourceCard key={r.href + (r.console || '')} refItem={r} />
             ))}
           </div>
@@ -826,14 +640,18 @@ function MessageBlock({ message, pending }: { message: AiChatMessage; pending?: 
   )
 }
 
+function messageResources(message: AiChatMessage): AiResourceRef[] {
+  if (!message.clusterId || !Array.isArray(message.resources)) return []
+  return message.resources.flatMap(r => {
+    const href = resourceEvidenceLink(r, message.clusterId || '')
+    return href ? [{ ...r, href }] : []
+  })
+}
+
 function ResourceCard({ refItem }: { refItem: AiResourceRef }) {
   const isConsole = Boolean(refItem.console)
-  // Prefer structured path so console=? survives encoding edge cases from model/tool output.
-  const to = refItem.href?.startsWith('/')
-    ? refItem.href
-    : `/${(refItem.kind || 'pods').replace(/^\//, '')}`
   return (
-    <Link to={to} className="ai-ops-card" title={refItem.label || refItem.name}>
+    <Link to={refItem.href} className="ai-ops-card" title={refItem.label || refItem.name}>
       {isConsole ? <Terminal className="h-3.5 w-3.5 shrink-0" /> : <Zap className="h-3.5 w-3.5 shrink-0" />}
       <span className="truncate">{refItem.label || refItem.name}</span>
     </Link>

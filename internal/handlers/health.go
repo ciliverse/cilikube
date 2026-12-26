@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"context"
 	"net/http"
 	"time"
 
@@ -27,38 +28,24 @@ func HealthCheck(c *gin.Context) {
 	})
 }
 
-// ReadinessCheck readiness check
-func ReadinessCheck(c *gin.Context) {
-	checks := make(map[string]string)
-
-	// Check Kubernetes connection
-	checks["kubernetes"] = "ok"
-
-	// Check database connection (if enabled)
-	checks["database"] = "ok"
-
-	// All checks passed
-	allHealthy := true
-	for _, status := range checks {
-		if status != "ok" {
-			allHealthy = false
-			break
+// ReadinessCheck tests only dependencies needed to serve the management API.
+// A managed cluster can be offline without taking the console out of service.
+func ReadinessCheck(databaseRequired bool, ping func(context.Context) error) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		checks := map[string]string{"database": "disabled"}
+		status, code := "ready", http.StatusOK
+		if databaseRequired {
+			ctx, cancel := context.WithTimeout(c.Request.Context(), 2*time.Second)
+			defer cancel()
+			if ping == nil || ping(ctx) != nil {
+				checks["database"] = "unavailable"
+				status, code = "not ready", http.StatusServiceUnavailable
+			} else {
+				checks["database"] = "ok"
+			}
 		}
+		c.JSON(code, HealthResponse{Status: status, Timestamp: time.Now(), Uptime: time.Since(startTime).String(), Checks: checks})
 	}
-
-	status := "ready"
-	httpStatus := http.StatusOK
-	if !allHealthy {
-		status = "not ready"
-		httpStatus = http.StatusServiceUnavailable
-	}
-
-	c.JSON(httpStatus, HealthResponse{
-		Status:    status,
-		Timestamp: time.Now(),
-		Uptime:    time.Since(startTime).String(),
-		Checks:    checks,
-	})
 }
 
 // LivenessCheck liveness check

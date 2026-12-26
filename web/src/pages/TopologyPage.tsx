@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useCallback, useState, type MouseEvent } from 'react'
-import { Link, useNavigate } from 'react-router-dom'
+import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import {
@@ -20,6 +20,7 @@ import {
   getTopologyGraph,
   getTopologyTraffic,
   type TopologyEdge,
+  type TopologyTrafficEdge,
   type TopologyNode,
 } from '@/api/topology'
 import { layoutTopology, layoutTopologyByGroups } from '@/lib/topologyLayout'
@@ -86,7 +87,16 @@ export function TopologyPage() {
   const { t } = useTranslation()
   const navigate = useNavigate()
   const { clusterId } = useCluster()
-  const { namespace } = useNamespace()
+  const { namespace, namespaces, setNamespace } = useNamespace()
+  const [params, setParams] = useSearchParams()
+  const linked = params.get('namespace')
+  useEffect(() => {
+    if (!linked || !namespaces.includes(linked)) return
+    setNamespace(linked)
+    const next = new URLSearchParams(params)
+    next.delete('namespace')
+    setParams(next, { replace: true })
+  }, [linked, namespaces, setNamespace, params, setParams])
   const [groupBy, setGroupBy] = useState<'app' | 'namespace'>('app')
   const [mode, setMode] = useState<'resources' | 'traffic'>('resources')
   const [hiddenKinds, setHiddenKinds] = useState<Set<string>>(() => new Set(['configmap']))
@@ -94,24 +104,26 @@ export function TopologyPage() {
   const [focusServiceId, setFocusServiceId] = useState<string | null>(null)
   const [serviceQuery, setServiceQuery] = useState('')
 
-  const nsReady = Boolean(namespace && namespace !== ALL_NAMESPACES)
+  const allNamespaces = !namespace || namespace === ALL_NAMESPACES
+  const topologyNamespace = allNamespaces ? 'all' : namespace
 
   useEffect(() => {
     setFocusServiceId(null)
     setServiceQuery('')
+    if (!namespace || namespace === ALL_NAMESPACES) setGroupBy('namespace')
   }, [clusterId, namespace])
 
   const graphQ = useQuery({
-    queryKey: ['topology', clusterId, namespace, groupBy],
-    queryFn: () => getTopologyGraph({ namespace, groupBy }),
-    enabled: nsReady,
+    queryKey: ['topology', clusterId, topologyNamespace, groupBy],
+    queryFn: () => getTopologyGraph({ namespace: topologyNamespace, groupBy }),
+    enabled: Boolean(clusterId),
     refetchInterval: 30_000,
   })
 
   const trafficQ = useQuery({
-    queryKey: ['topology-traffic', clusterId, namespace],
-    queryFn: () => getTopologyTraffic(namespace),
-    enabled: nsReady && mode === 'traffic',
+    queryKey: ['topology-traffic', clusterId, topologyNamespace],
+    queryFn: () => getTopologyTraffic(topologyNamespace),
+    enabled: Boolean(clusterId) && mode === 'traffic',
     refetchInterval: 15_000,
   })
 
@@ -126,17 +138,17 @@ export function TopologyPage() {
   const filteredServices = useMemo(() => {
     const q = serviceQuery.trim().toLowerCase()
     if (!q) return services
-    return services.filter((s) => s.name.toLowerCase().includes(q))
+    return services.filter((s) => (s.namespace + '/' + s.name).toLowerCase().includes(q))
   }, [services, serviceQuery])
 
   const { nodes, edges } = useMemo(() => {
     const raw = graphQ.data
     if (!raw) return { nodes: [] as Node[], edges: [] as Edge[] }
 
-    const trafficMap = new Map<string, number>()
-    if (mode === 'traffic' && trafficQ.data?.edges) {
+    const trafficMap = new Map<string, TopologyTrafficEdge>()
+    if (mode === 'traffic' && !trafficQ.isError && trafficQ.data?.edges) {
       for (const te of trafficQ.data.edges) {
-        trafficMap.set(`${te.source}->${te.target}`, te.rps)
+        trafficMap.set(`${te.source}->${te.target}`, te)
       }
     }
 
@@ -153,29 +165,6 @@ export function TopologyPage() {
     const idSet = new Set(kindFiltered.map((n) => n.id))
     const visibleEdges = raw.edges.filter((e) => idSet.has(e.source) && idSet.has(e.target))
 
-    // Fan-out: Service→Workload RPS onto owner edges (Deployment/STS/DS → Pod)
-    // so the path keeps flowing instead of stopping at the workload.
-    if (mode === 'traffic' && trafficMap.size > 0) {
-      const inbound = new Map<string, number>()
-      for (const te of trafficQ.data?.edges || []) {
-        if (!idSet.has(te.target)) continue
-        inbound.set(te.target, (inbound.get(te.target) || 0) + te.rps)
-      }
-      const ownerOutCount = new Map<string, number>()
-      for (const e of visibleEdges) {
-        if (e.kind !== 'owner') continue
-        ownerOutCount.set(e.source, (ownerOutCount.get(e.source) || 0) + 1)
-      }
-      for (const e of visibleEdges) {
-        if (e.kind !== 'owner') continue
-        const key = `${e.source}->${e.target}`
-        if (trafficMap.has(key)) continue
-        const total = inbound.get(e.source) || 0
-        const n = ownerOutCount.get(e.source) || 1
-        if (total > 0) trafficMap.set(key, total / n)
-      }
-    }
-
     const rfNodes: Node[] = kindFiltered.map((n) => ({
       id: n.id,
       type: 'topo',
@@ -184,8 +173,14 @@ export function TopologyPage() {
     }))
 
     const rfEdges: Edge[] = visibleEdges.map((e) => {
-      const rps = trafficMap.get(`${e.source}->${e.target}`)
-      const showTraffic = mode === 'traffic' && rps != null
+      const sample = trafficMap.get(`${e.source}->${e.target}`)
+      const rps = sample?.rps
+      const showTraffic = rps != null
+      const label = !sample ? undefined : rps == null
+        ? t('topology.noSample')
+        : t(sample.mode === 'showcase' ? 'topology.demoRate' : 'topology.serviceRate', {
+            rate: rps > 0 && rps < 0.1 ? '<0.1' : Number(rps.toFixed(1)),
+          })
       return {
         id: e.id,
         source: e.source,
@@ -193,7 +188,7 @@ export function TopologyPage() {
         type: 'smoothstep',
         className: showTraffic ? 'topo-edge-traffic' : undefined,
         animated: showTraffic && (rps || 0) > 5,
-        label: showTraffic ? `${Number((rps || 0).toFixed(1))} rps` : undefined,
+        label,
         labelShowBg: true,
         labelBgPadding: [6, 4] as [number, number],
         labelBgBorderRadius: 4,
@@ -223,7 +218,7 @@ export function TopologyPage() {
       ? layoutTopology(rfNodes, rfEdges, 'LR', mode === 'traffic' ? 110 : 72)
       : layoutTopologyByGroups(rfNodes, rfEdges, 'LR', mode === 'traffic' ? 110 : 72)
     return { nodes: laid.nodes, edges: laid.edges }
-  }, [graphQ.data, trafficQ.data, hiddenKinds, focusServiceId, mode])
+  }, [graphQ.data, trafficQ.data, trafficQ.isError, hiddenKinds, focusServiceId, mode, t])
 
   const toggleKind = (kind: string) => {
     setHiddenKinds((prev) => {
@@ -273,11 +268,8 @@ export function TopologyPage() {
         }
       />
 
-      {!nsReady ? (
-        <EmptyState>
-          {t('topology.pickNamespace')}{' '}
-          <span className="text-text-dim">({t('topology.pickNamespaceHint')})</span>
-        </EmptyState>
+      {!clusterId ? (
+        <EmptyState>{t('topology.pickCluster')}</EmptyState>
       ) : (
         <div className="topo-shell">
           <aside className="topo-filters">
@@ -333,15 +325,18 @@ export function TopologyPage() {
                   filteredServices.map((s) => {
                     const focused = focusServiceId === s.id
                     return (
-                      <button
-                        key={s.id}
-                        type="button"
-                        className={cn('topo-group-item', focused && 'is-focused')}
-                        title={t('topology.serviceClickHint')}
-                        onClick={() => toggleService(s.id)}
-                      >
-                        <span className="truncate">{s.name}</span>
-                      </button>
+                      <div key={s.id} className="flex min-w-0 items-center gap-1">
+                        <button
+                          type="button"
+                          className={cn('topo-group-item min-w-0 flex-1', focused && 'is-focused')}
+                          title={t('topology.serviceClickHint')}
+                          onClick={() => toggleService(s.id)}
+                        >
+                          <span className="truncate">{allNamespaces && s.namespace + '/'}{s.name}</span>
+                        </button>
+                        <Link className="shrink-0 px-1 text-xs text-cyan hover:underline"
+                          to={`/topology/service/${s.namespace}/${s.name}`}>{t('diagnose.open')}</Link>
+                      </div>
                     )
                   })
                 )}
@@ -388,17 +383,20 @@ export function TopologyPage() {
                 </button>
               </div>
             </div>
-            {mode === 'traffic' && trafficQ.data ? (
+            {mode === 'traffic' && trafficQ.isError ? (
+              <p role="alert" className="topo-traffic-note">{t('topology.trafficError')}</p>
+            ) : mode === 'traffic' && trafficQ.data ? (
               <div className="topo-traffic-note">
                 <div className="topo-traffic-mode">
                   {t('topology.trafficMode')}: <code>{trafficQ.data.mode}</code>
+                  {' · '}{new Date(trafficQ.data.sampledAt).toLocaleTimeString()}
                 </div>
                 <p>
                   {trafficQ.data.mode === 'prometheus'
                     ? t('topology.trafficHintProm')
                     : trafficQ.data.mode === 'showcase'
                       ? t('topology.trafficHintShowcase')
-                      : t('topology.trafficHintSynthetic')}
+                      : t('topology.trafficHintMissing')}
                 </p>
               </div>
             ) : null}

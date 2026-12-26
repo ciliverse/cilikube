@@ -1,4 +1,3 @@
-// pkg/auth/casbin.go
 package auth
 
 import (
@@ -29,8 +28,27 @@ func (r *CasbinBuilder) IgnorePath(path string) *CasbinBuilder {
 	return r
 }
 
+const readPermissionKey = "cilikube.readPermission"
+
+// RecheckReadPermission uses the exact subject and route authorized at
+// admission. Ignored routes and installations without Casbin have no hook.
+func RecheckReadPermission(c *gin.Context) bool {
+	v, ok := c.Get(readPermissionKey)
+	if !ok {
+		return true
+	}
+	check, ok := v.(func() bool)
+	return ok && check()
+}
+
+// Respond with the standard API envelope while keeping error for clients
+// built against the original permission middleware.
+func abortPermission(c *gin.Context, status int, message string) {
+	c.AbortWithStatusJSON(status, gin.H{"code": status, "message": message, "error": message})
+}
+
 // CasbinMiddleware returns a Gin middleware handler function
-func (r *CasbinBuilder) CasbinMiddleware(e *casbin.Enforcer) gin.HandlerFunc {
+func (r *CasbinBuilder) CasbinMiddleware(e casbin.IEnforcer) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		reqPath := c.Request.URL.Path
 		// Skip ignored routes
@@ -44,38 +62,47 @@ func (r *CasbinBuilder) CasbinMiddleware(e *casbin.Enforcer) gin.HandlerFunc {
 		// Get user ID from context (set by JWT middleware)
 		userIDVal, exist := c.Get("user_id")
 		if !exist {
-			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "Unable to get user information, please login first"})
+			abortPermission(c, http.StatusUnauthorized, "Unable to get user information, please login first")
 			return
 		}
 
 		userID, ok := userIDVal.(uint)
 		if !ok {
-			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "User information format is incorrect"})
+			abortPermission(c, http.StatusUnauthorized, "User information format is incorrect")
 			return
 		}
 
-		obj := reqPath
+		obj := resourcePermissionPath(c.FullPath(), reqPath)
 		act := c.Request.Method
-
-		log.Printf("Permission verification - UserID: %v, Path: %v, Method: %v", userID, obj, act)
 
 		// Use user-based permission checking instead of role-based
 		userSubject := fmt.Sprintf("user:%d", userID)
 
 		// Use Casbin Enforcer to verify permissions
 		allowed, err := e.Enforce(userSubject, obj, act)
+		// An update preview or rollback also reads the current object.
+		if err == nil && allowed && act == http.MethodPut && obj != reqPath {
+			allowed, err = e.Enforce(userSubject, obj, http.MethodGet)
+		}
+		if err == nil && allowed && strings.HasSuffix(strings.TrimSuffix(c.FullPath(), "/_preview"), "/cronjobs/:name/_run") {
+			allowed, err = e.Enforce(userSubject, "/api/v1/namespaces/"+c.Param("namespace")+"/jobs", http.MethodPost)
+		}
 		if err != nil {
-			log.Printf("Casbin Enforce error: %v", err)
-			c.AbortWithStatusJSON(http.StatusInternalServerError, gin.H{"error": "Internal error occurred during permission check"})
+			log.Printf("Casbin check failed for %s %s (%T)", act, c.FullPath(), err)
+			abortPermission(c, http.StatusInternalServerError, "Internal error occurred during permission check")
 			return
 		}
 
 		if allowed {
-			log.Printf("Permission verification passed - UserID: %d, Path: %s, Method: %s", userID, obj, act)
+			if act == http.MethodGet || c.FullPath() == "/api/v1/logs/history" {
+				c.Set(readPermissionKey, func() bool {
+					yes, err := e.Enforce(userSubject, obj, act)
+					return err == nil && yes
+				})
+			}
 			c.Next()
 		} else {
-			log.Printf("Permission verification failed - UserID: %d has no access to %s %s", userID, act, obj)
-			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "You do not have permission to perform this operation"}) // Use 403 Forbidden
+			abortPermission(c, http.StatusForbidden, "You do not have permission to perform this operation")
 		}
 	}
 }
@@ -99,7 +126,7 @@ func pathIgnored(pattern, reqPath string) bool {
 }
 
 // InitCasbin initializes RBAC permission control
-func InitCasbin(db *gorm.DB) (*casbin.Enforcer, error) {
+func InitCasbin(db *gorm.DB) (casbin.IEnforcer, error) {
 	if db == nil {
 		return nil, fmt.Errorf("database connection (gorm.DB) is nil, cannot initialize Casbin Adapter")
 	}
@@ -115,13 +142,14 @@ func InitCasbin(db *gorm.DB) (*casbin.Enforcer, error) {
 	if modelPath == "" {
 		modelPath = "./pkg/auth/model.conf"
 	}
-	e, err := casbin.NewEnforcer(modelPath, adapter)
+	e, err := casbin.NewSyncedEnforcer(modelPath, adapter)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create Casbin Enforcer: %w", err)
 	}
 
-	// Enable logging (optional, but useful for debugging)
-	e.EnableLog(true)
+	// The built-in trace includes user IDs and raw proxy paths. The HTTP
+	// middleware records the route template and outcome instead.
+	e.EnableLog(false)
 
 	// Auto-save policy changes to database
 	e.EnableAutoSave(true)
@@ -140,4 +168,17 @@ func InitCasbin(db *gorm.DB) (*casbin.Enforcer, error) {
 
 	log.Printf("RBAC permission control initialization completed!")
 	return e, nil
+}
+
+// Map only registered subroutes. A resource named "_preview" must retain its own policy.
+func resourcePermissionPath(route, path string) string {
+	if strings.HasSuffix(route, "/:name/_if-current") {
+		return strings.TrimSuffix(path, "/_if-current")
+	}
+	for _, suffix := range []string{"/_run/_preview", "/_run", "/_rollback/_preview", "/_preview", "/_history", "/_rollback"} {
+		if strings.HasSuffix(route, suffix) {
+			return strings.TrimSuffix(path, suffix)
+		}
+	}
+	return path
 }

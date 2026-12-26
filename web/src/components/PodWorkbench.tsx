@@ -1,6 +1,8 @@
+import { ChangePreview } from '@/components/ChangePreview'
+import { useTranslation } from 'react-i18next'
 import { useEffect, useMemo, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { dump as yamlDump, load as yamlLoad } from 'js-yaml'
+import { useYamlEditor } from '@/components/useYamlEditor'
 import {
   FileCode2,
   Network,
@@ -8,22 +10,23 @@ import {
   Save,
   ScrollText,
   TerminalSquare,
-  Trash2,
   X,
 } from 'lucide-react'
 import {
-  deleteNamespacedResource,
   getNamespacedResource,
   metaName,
   metaNamespace,
   podContainers,
-  updateNamespacedResource,
 } from '@/api/resources'
 import { useAuth } from '@/store/auth'
 import { useCluster } from '@/store/cluster'
 import { Badge, Button, Modal } from '@/components/ui'
+import { RetainedYaml } from '@/components/RetainedYaml'
+import { accessDenied } from '@/lib/api'
+import { ResourceQueryNotice } from '@/components/ResourceQueryNotice'
 import { PodReasonNote } from '@/components/PodReasonNote'
-import { ConfirmDialog } from '@/components/ConfirmDialog'
+import { podStatusView } from '@/lib/podReason'
+import { ResourceDeleteButton } from '@/components/ResourceDeleteButton'
 import { PodLogs } from '@/components/PodLogs'
 import { PodTerminal } from '@/components/PodTerminal'
 import { PodPortForward } from '@/components/PodPortForward'
@@ -36,26 +39,24 @@ type Props = {
   initialTab?: Tab
   onClose: () => void
   onDeleted?: () => void
+  evidence?: { uid: string; container: string; previous: boolean }
 }
 
-export function PodWorkbench({ pod, open, initialTab = 'logs', onClose, onDeleted }: Props) {
+export function PodWorkbench({ pod, open, initialTab = 'logs', onClose, onDeleted, evidence }: Props) {
+  const { t } = useTranslation()
   const { clusterId } = useCluster()
   const queryClient = useQueryClient()
-  const { canDelete, canMutate, canExec, checkPermission } = useAuth()
+  const { canMutate, canExec, checkPermission } = useAuth()
   const [tab, setTab] = useState<Tab>(initialTab)
   const [err, setErr] = useState('')
   const [busy, setBusy] = useState(false)
-  const [editing, setEditing] = useState(false)
-  const [draft, setDraft] = useState('')
-  const [confirmDelete, setConfirmDelete] = useState(false)
-  const [confirmApply, setConfirmApply] = useState(false)
   const [portForwardOpen, setPortForwardOpen] = useState(false)
 
   const namespace = metaNamespace(pod)
   const name = metaName(pod)
-  const canRemove = canDelete('pods')
   const canWrite = canMutate('pods')
-  const canReadSecretsBlocked = checkPermission('pods', 'read')
+  const canRead = checkPermission('pods', 'read')
+  const expectedUid = evidence?.uid || pod?.metadata?.uid
 
   useEffect(() => {
     if (open) {
@@ -63,124 +64,92 @@ export function PodWorkbench({ pod, open, initialTab = 'logs', onClose, onDelete
         (initialTab === 'exec' || initialTab === 'attach') && !canExec ? 'logs' : initialTab
       setTab(next)
       setErr('')
-      setEditing(false)
-      setConfirmDelete(false)
-      setConfirmApply(false)
       setPortForwardOpen(false)
     }
-  }, [open, initialTab, pod, canExec])
+  }, [open, initialTab, clusterId, namespace, name, canExec])
 
   const detailQ = useQuery({
-    queryKey: ['pod-detail', clusterId, namespace, name],
+    queryKey: ['pod-detail', clusterId, namespace, name, open && expectedUid],
     queryFn: () => getNamespacedResource(namespace, 'pods', name),
-    enabled: open && canReadSecretsBlocked && Boolean(namespace && name && name !== '-'),
+    refetchOnMount: 'always',
+    gcTime: 0,
+    retry: false,
+    enabled: open && canRead && Boolean(namespace && name && name !== '-'),
   })
 
-  const livePod = detailQ.data || pod
+  const mismatched = expectedUid && detailQ.data && detailQ.data.metadata?.uid !== expectedUid
+  const livePod = canRead && detailQ.isFetchedAfterMount && detailQ.isSuccess && !mismatched ? detailQ.data : null
   const containers = useMemo(() => podContainers(livePod), [livePod])
 
-  const yamlText = useMemo(() => {
-    if (!livePod) return ''
-    try {
-      const clone = structuredClone(livePod)
-      if (clone.metadata) delete clone.metadata.managedFields
-      return yamlDump(clone, { lineWidth: 120, noRefs: true })
-    } catch {
-      return JSON.stringify(livePod, null, 2)
-    }
-  }, [livePod])
-
-  useEffect(() => {
-    if (!editing) setDraft(yamlText)
-  }, [yamlText, editing])
+  const { editing, draft, setDraft, beginEdit, cancelEdit, saveYaml, preview, closePreview, yamlText, conflictView, canApply } =
+    useYamlEditor({ clusterId, name, resource: 'pods', namespace, open, live: livePod, refresh: detailQ.refetch })
 
   const tabs: Array<{ id: Tab; label: string; icon: typeof ScrollText; hidden?: boolean }> = [
-    { id: 'logs', label: 'Logs', icon: ScrollText },
-    { id: 'exec', label: 'Exec', icon: TerminalSquare, hidden: !canExec },
-    { id: 'attach', label: 'Attach', icon: TerminalSquare, hidden: !canExec },
+    { id: 'logs', label: t('release.logs'), icon: ScrollText },
+    { id: 'exec', label: t('streams.exec'), icon: TerminalSquare, hidden: !canExec },
+    { id: 'attach', label: t('streams.attach'), icon: TerminalSquare, hidden: !canExec },
     { id: 'yaml', label: 'YAML', icon: FileCode2 },
   ]
 
-  const handleDelete = async () => {
+  const applyYaml = async (dry: boolean) => {
     setBusy(true)
     setErr('')
     try {
-      await deleteNamespacedResource(namespace, 'pods', name)
-      onDeleted?.()
-      void queryClient.invalidateQueries({ queryKey: ['pods'] })
-      setConfirmDelete(false)
-      onClose()
+      if (await saveYaml(dry)) void queryClient.invalidateQueries({ queryKey: ['pods'] })
     } catch (e: any) {
-      setErr(e?.message || 'Delete failed')
+      setErr(e?.message || t('resourcePages.common.operationFailed'))
     } finally {
       setBusy(false)
     }
   }
 
-  const applyYaml = async () => {
-    setBusy(true)
-    setErr('')
-    try {
-      const parsed = yamlLoad(draft) as any
-      if (!parsed || typeof parsed !== 'object') throw new Error('YAML must be an object')
-      if (parsed?.metadata?.name && parsed.metadata.name !== name) {
-        throw new Error(`metadata.name must remain "${name}"`)
-      }
-      if (parsed?.metadata?.namespace && parsed.metadata.namespace !== namespace) {
-        throw new Error(`metadata.namespace must remain "${namespace}"`)
-      }
-      if (livePod?.metadata?.resourceVersion) {
-        parsed.metadata = parsed.metadata || {}
-        parsed.metadata.resourceVersion = livePod.metadata.resourceVersion
-        parsed.metadata.name = name
-        parsed.metadata.namespace = namespace
-      }
-      await updateNamespacedResource(namespace, 'pods', name, parsed)
-      await detailQ.refetch()
-      setEditing(false)
-      setConfirmApply(false)
-    } catch (e: any) {
-      setErr(e?.message || 'Apply failed')
-      setConfirmApply(false)
-    } finally {
-      setBusy(false)
-    }
+  if (open && !livePod) {
+    return <Modal open escapeClose={!editing && !busy} title={name} onClose={onClose}>
+      {!canRead ? <p role="alert" className="p-4 text-sm">{t('resourceList.forbidden')}</p>
+        : detailQ.isError ? <ResourceQueryNotice query={detailQ} hideStale />
+        : detailQ.isFetchedAfterMount && mismatched
+          ? <p role="alert" className="p-4 text-sm">{t(evidence ? 'investigation.replaced' : 'resourceList.replaced')}</p>
+          : <p role="status" className="p-4 text-sm">{t('common.loading')}</p>}
+      {canRead && !accessDenied(detailQ.error) && editing && <RetainedYaml draft={draft} cancel={cancelEdit} />}
+    </Modal>
   }
-
   return (
     <>
       <Modal
         open={open}
+        escapeClose={!editing && !busy && !portForwardOpen && tab !== 'exec' && tab !== 'attach'}
         wide
         title={name}
-        subtitle={`${namespace} · pod workbench`}
+        subtitle={namespace + ' · ' + t('streams.workbench')}
         onClose={onClose}
       >
-        <div className="flex items-center gap-2 border-b border-line px-4 py-2">
-          {tabs
-            .filter((t) => !t.hidden)
-            .map((t) => (
-              <button
-                key={t.id}
-                type="button"
-                onClick={() => {
-                  setTab(t.id)
-                  setEditing(false)
-                }}
-                className={
-                  tab === t.id
-                    ? 'inline-flex items-center gap-1.5 rounded border border-cyan/40 bg-cyan/15 px-3 py-1.5 text-xs font-semibold text-cyan'
-                    : 'inline-flex items-center gap-1.5 rounded border border-transparent px-3 py-1.5 text-xs font-semibold text-text-dim hover:border-line hover:text-text'
-                }
-              >
-                <t.icon className="h-3.5 w-3.5" />
-                {t.label}
-              </button>
-            ))}
-          <div className="ml-auto flex items-center gap-2">
-            <div className="text-right">
-              <Badge tone="accent">{livePod?.status?.phase || '-'}</Badge>
-              <PodReasonNote pod={livePod} />
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line p-2 sm:px-4">
+          <div className="flex min-w-0 flex-1 basis-full gap-1 sm:flex-none sm:basis-auto">
+            {tabs
+              .filter((t) => !t.hidden)
+              .map((t) => (
+                <button
+                  key={t.id}
+                  type="button"
+                  aria-pressed={tab === t.id}
+                  onClick={() => {
+                    setTab(t.id)
+                  }}
+                  className={
+                    tab === t.id
+                      ? 'inline-flex min-h-9 flex-1 items-center justify-center gap-1 rounded border border-cyan/40 bg-cyan/15 px-1.5 py-1.5 text-xs font-semibold sm:px-3 text-cyan'
+                      : 'inline-flex min-h-9 flex-1 items-center justify-center gap-1 rounded border border-transparent px-1.5 py-1.5 text-xs font-semibold sm:px-3 text-text-dim hover:border-line hover:text-text'
+                  }
+                >
+                  <t.icon className="hidden h-3.5 w-3.5 sm:block" />
+                  {t.label}
+                </button>
+              ))}
+          </div>
+          <div className="flex w-full min-w-0 flex-wrap items-center justify-end gap-2 sm:ml-auto sm:w-auto">
+            <div className="mr-auto min-w-0 max-w-full break-all sm:text-right">
+              <Badge tone={podStatusView(livePod).tone}>{podStatusView(livePod).label}</Badge>
+              <div className="hidden lg:block"><PodReasonNote pod={livePod} /></div>
             </div>
             {canExec ? (
               <Button
@@ -190,28 +159,19 @@ export function PodWorkbench({ pod, open, initialTab = 'logs', onClose, onDelete
                 onClick={() => setPortForwardOpen(true)}
               >
                 <Network className="h-3.5 w-3.5" />
-                Port Forward
+                {t('streams.portForward')}
               </Button>
             ) : null}
-            {canRemove ? (
-              <Button
-                variant="danger"
-                className="px-3 py-1.5 text-xs"
-                type="button"
-                disabled={busy}
-                onClick={() => setConfirmDelete(true)}
-              >
-                <Trash2 className="h-3.5 w-3.5" />
-                Delete
-              </Button>
-            ) : null}
+            <ResourceDeleteButton resource="pods" name={name} namespace={namespace} metadata={livePod?.metadata}
+              disabled={busy || editing} onError={setErr} refresh={detailQ.refetch}
+              onDeleted={onDeleted ?? onClose} />
           </div>
         </div>
         {err ? (
-          <div className="border-b border-danger/30 bg-danger/10 px-4 py-2 text-sm text-danger">{err}</div>
+          <div role="alert" className="border-b border-danger/30 bg-danger/10 px-4 py-2 text-sm text-danger">{err}</div>
         ) : null}
         {tab === 'logs' ? (
-          <PodLogs namespace={namespace} podName={name} containers={containers} />
+          <PodLogs key={livePod?.metadata?.uid} evidence={evidence} uid={livePod?.metadata?.uid} namespace={namespace} podName={name} containers={containers} />
         ) : null}
         {tab === 'exec' && canExec ? (
           <PodTerminal namespace={namespace} podName={name} containers={containers} mode="exec" />
@@ -228,7 +188,7 @@ export function PodWorkbench({ pod, open, initialTab = 'logs', onClose, onDelete
                 type="button"
                 onClick={() => void navigator.clipboard.writeText(editing ? draft : yamlText)}
               >
-                Copy
+                {t('common.copy')}
               </Button>
               {canWrite ? (
                 editing ? (
@@ -238,22 +198,21 @@ export function PodWorkbench({ pod, open, initialTab = 'logs', onClose, onDelete
                       className="px-3 py-1.5 text-xs"
                       type="button"
                       onClick={() => {
-                        setEditing(false)
-                        setDraft(yamlText)
+                        cancelEdit()
                       }}
                     >
                       <X className="h-3.5 w-3.5" />
-                      Cancel
+                      {t('common.cancel')}
                     </Button>
                     <Button
                       variant="primary"
                       className="px-3 py-1.5 text-xs"
                       type="button"
-                      disabled={busy || draft === yamlText}
-                      onClick={() => setConfirmApply(true)}
+                      disabled={busy || !canApply}
+                      onClick={() => void applyYaml(true)}
                     >
                       <Save className="h-3.5 w-3.5" />
-                      Apply
+                      {t('release.preview')}
                     </Button>
                   </>
                 ) : (
@@ -261,24 +220,29 @@ export function PodWorkbench({ pod, open, initialTab = 'logs', onClose, onDelete
                     variant="outline"
                     className="px-3 py-1.5 text-xs"
                     type="button"
-                    onClick={() => setEditing(true)}
+                    disabled={!detailQ.isSuccess || busy}
+                    onClick={() => { setErr(''); beginEdit() }}
                   >
                     <Pencil className="h-3.5 w-3.5" />
-                    Edit
+                    {t('common.edit')}
                   </Button>
                 )
               ) : null}
             </div>
+            {conflictView}
             {editing ? (
               <textarea
+                autoFocus
+                aria-label="YAML"
                 className="m-0 min-h-0 flex-1 resize-none border-0 term-surface px-4 py-3 font-mono text-[12px] leading-5 outline-none"
+                disabled={busy}
                 value={draft}
                 spellCheck={false}
                 onChange={(e) => setDraft(e.target.value)}
               />
             ) : (
               <pre className="m-0 min-h-0 flex-1 overflow-auto term-surface px-4 py-3 font-mono text-[12px] leading-5 whitespace-pre">
-                {detailQ.isLoading ? '# loading…' : yamlText || '# empty'}
+                {yamlText}
               </pre>
             )}
           </div>
@@ -292,32 +256,8 @@ export function PodWorkbench({ pod, open, initialTab = 'logs', onClose, onDelete
         onClose={() => setPortForwardOpen(false)}
       />
 
-      <ConfirmDialog
-        open={confirmDelete}
-        title="Delete pod"
-        confirmText={name}
-        confirmLabel="Delete pod"
-        busy={busy}
-        description={
-          <span>
-            Delete pod <span className="font-semibold text-text">{namespace}/{name}</span>? Type the
-            pod name to confirm.
-          </span>
-        }
-        onClose={() => setConfirmDelete(false)}
-        onConfirm={handleDelete}
-      />
-
-      <ConfirmDialog
-        open={confirmApply}
-        title="Apply pod YAML"
-        danger={false}
-        confirmLabel="Apply changes"
-        busy={busy}
-        description="Apply YAML changes to this pod? Many pod fields are immutable and may be rejected."
-        onClose={() => setConfirmApply(false)}
-        onConfirm={applyYaml}
-      />
+      <ChangePreview result={canWrite ? preview : undefined} target={[clusterId, namespace, 'pods', name].filter(Boolean).join(' / ')}
+        busy={busy} onClose={closePreview} onConfirm={() => void applyYaml(false)} />
     </>
   )
 }

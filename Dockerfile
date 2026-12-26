@@ -1,13 +1,12 @@
 # ---- Stage 1: BUILDER ----
 FROM golang:1.26-alpine AS builder
 
-# 安装必要的工具
-RUN apk add --no-cache git ca-certificates tzdata
+# gcc / musl / sqlite headers: gorm sqlite uses mattn/go-sqlite3, which needs cgo.
+RUN apk add --no-cache git ca-certificates tzdata gcc musl-dev sqlite-dev
 
-# 设置 Go 代理以加速依赖下载
-ENV GOPROXY=https://goproxy.cn,direct
-ENV GO111MODULE=on
-ENV CGO_ENABLED=0
+# Override with --build-arg GOPROXY=... for a private module mirror.
+ARG GOPROXY=https://proxy.golang.org,direct
+ENV CGO_ENABLED=1
 ENV GOOS=linux
 
 # 设置工作目录
@@ -17,28 +16,30 @@ WORKDIR /build
 COPY go.mod go.sum ./
 
 # 下载依赖
-RUN go mod download && go mod verify
+RUN --mount=type=cache,target=/go/pkg/mod \
+    (go mod download || go mod download || go mod download) && go mod verify
 
 # 复制源代码
 COPY . .
 
 # 获取构建信息
-ARG VERSION=dev
+ARG VERSION
 ARG BUILD_TIME
 ARG GIT_COMMIT
 
 # 编译应用
-RUN go build \
-    -ldflags="-w -s -X main.Version=${VERSION} -X main.BuildTime=${BUILD_TIME} -X main.GitCommit=${GIT_COMMIT}" \
+RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
+    BUILD_TIME="${BUILD_TIME:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}" && go build -trimpath -tags 'netgo,osusergo,sqlite_omit_load_extension' \
+    -ldflags="-linkmode external -extldflags -static -w -s -X github.com/ciliverse/cilikube.BuildVersion=${VERSION} -X github.com/ciliverse/cilikube.BuildTime=${BUILD_TIME} -X github.com/ciliverse/cilikube.GitCommit=${GIT_COMMIT:-unknown}" \
     -o cilikube \
-    ./cmd/server/main.go
+    ./cmd/server
 
 
 # ---- Stage 2: RUNNER ----
-FROM alpine:3.19 AS runner
+FROM alpine:3.24 AS runner
 
-# 安装必要的运行时依赖
-RUN apk add --no-cache ca-certificates tzdata && \
+# The same static executable is included in the portable Linux bundles.
+RUN apk add --no-cache ca-certificates tzdata helm kubectl && \
     update-ca-certificates
 
 # 创建非 root 用户
@@ -50,18 +51,22 @@ WORKDIR /app
 
 # 从构建阶段复制二进制文件和配置
 COPY --from=builder /build/cilikube ./
-COPY --from=builder /build/configs ./configs/
+COPY --from=builder /build/configs/config.container.yaml ./configs/config.yaml
+COPY --from=builder /build/plugins/hello/index.html /build/plugins/hello/plugin.json ./plugins/hello/
+COPY --from=builder /build/plugins/runbook/index.html /build/plugins/runbook/plugin.json ./plugins/runbook/
 # Casbin model (loaded as ./pkg/auth/model.conf from process cwd /app)
 COPY --from=builder /build/pkg/auth/model.conf ./pkg/auth/model.conf
 
 # 设置文件权限
-RUN mkdir -p /app/data /app/kube && \
+RUN mkdir -p /app/data /app/uploads /app/kube && \
     chown -R appuser:appgroup /app && \
+    chown -R root:root /app/plugins && \
+    chmod -R a-w /app/plugins && \
     chmod +x /app/cilikube
 
 # 健康检查
 HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
-    CMD wget --no-verbose --tries=1 --spider http://localhost:8080/health || exit 1
+    CMD wget -q -O /dev/null http://127.0.0.1:8080/ready || exit 1
 
 # 暴露端口
 EXPOSE 8080
@@ -71,4 +76,3 @@ USER appuser
 
 # 设置入口点
 ENTRYPOINT ["./cilikube"]
-CMD ["--config", "configs/config.yaml"]

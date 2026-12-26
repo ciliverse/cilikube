@@ -98,6 +98,8 @@ func (h *MonitoringHandler) GetDashboardData(c *gin.Context) {
 			"warning":  countIssuesBySeverity(health.Issues, "warning"),
 			"info":     countIssuesBySeverity(health.Issues, "info"),
 		},
+		"feature_flags": h.monitoringService.FeatureFlags(),
+		"notifications": h.monitoringService.NotificationFlags(),
 	}
 
 	c.JSON(http.StatusOK, gin.H{
@@ -126,7 +128,7 @@ func (h *MonitoringHandler) GetMetricsHistory(c *gin.Context) {
 	intervalStr := c.DefaultQuery("interval", "5m")
 
 	period, err := time.ParseDuration(periodStr)
-	if err != nil {
+	if err != nil || period <= 0 {
 		c.JSON(http.StatusBadRequest, gin.H{
 			"code":    400,
 			"message": "Invalid period format. Use duration format like '1h', '24h', etc.",
@@ -135,7 +137,7 @@ func (h *MonitoringHandler) GetMetricsHistory(c *gin.Context) {
 	}
 
 	interval, err := time.ParseDuration(intervalStr)
-	if err != nil {
+	if err != nil || interval <= 0 {
 		c.JSON(http.StatusBadRequest, gin.H{
 			"code":    400,
 			"message": "Invalid interval format. Use duration format like '1m', '5m', etc.",
@@ -143,12 +145,10 @@ func (h *MonitoringHandler) GetMetricsHistory(c *gin.Context) {
 		return
 	}
 
-	// Generate historical data (in a real implementation, this would come from a time-series database)
-	historyData := h.generateMetricsHistory(period, interval)
-
+	historyData := gin.H{"available": false, "scope": "platform", "period": period.String(), "interval": interval.String(), "timestamps": []time.Time{}, "series": gin.H{}}
 	c.JSON(http.StatusOK, gin.H{
 		"code":    200,
-		"message": "Metrics history retrieved successfully",
+		"message": "Platform metric history is not configured",
 		"data":    historyData,
 	})
 }
@@ -172,6 +172,7 @@ func (h *MonitoringHandler) GetSecurityOverview(c *gin.Context) {
 	securityScore := h.calculateSecurityScore(metrics, health)
 
 	securityOverview := gin.H{
+		"scope": "platform", "history_available": false,
 		"security_score": securityScore,
 		"threat_level":   h.getThreatLevel(metrics, health),
 		"metrics": gin.H{
@@ -181,8 +182,8 @@ func (h *MonitoringHandler) GetSecurityOverview(c *gin.Context) {
 			"locked_accounts":              metrics.LockedAccounts,
 			"permission_denials_per_hour":  metrics.PermissionDenialsPerHour,
 		},
-		"recent_threats":  h.getRecentThreats(),
-		"security_trends": h.getSecurityTrends(),
+		"recent_threats":  nil,
+		"security_trends": nil,
 		"recommendations": h.getSecurityRecommendations(metrics, health),
 	}
 
@@ -216,15 +217,24 @@ func (h *MonitoringHandler) GetAlerts(c *gin.Context) {
 		limit = 50
 	}
 
-	// In a real implementation, this would fetch alerts from a database or queue
-	alerts := h.generateSampleAlerts(severity, limit)
+	cluster, ok := alertScope(c)
+	if !ok {
+		return
+	}
+	alerts, err := h.monitoringService.QueryAlerts(c.Request.Context(), cluster, severity, c.Query("state"), limit)
+	if err != nil {
+		alertError(c, err)
+		return
+	}
 
 	c.JSON(http.StatusOK, gin.H{
 		"code":    200,
 		"message": "Alerts retrieved successfully",
 		"data": gin.H{
-			"alerts": alerts,
-			"count":  len(alerts),
+			"alerts":     alerts,
+			"persistent": h.monitoringService.PersistentAlerts(),
+			"receiver":   h.monitoringService.ReceiverEnabled(cluster),
+			"count":      len(alerts),
 			"filter": gin.H{
 				"severity": severity,
 				"limit":    limit,
@@ -243,43 +253,6 @@ func countIssuesBySeverity(issues []service.HealthIssue, severity string) int {
 		}
 	}
 	return count
-}
-
-func (h *MonitoringHandler) generateMetricsHistory(period, interval time.Duration) map[string]interface{} {
-	// This is a simplified implementation for demonstration
-	// In a real system, this would query a time-series database
-
-	now := time.Now()
-	points := int(period / interval)
-	if points > 1000 {
-		points = 1000 // Limit data points
-	}
-
-	timestamps := make([]time.Time, points)
-	loginAttempts := make([]float64, points)
-	failedLogins := make([]float64, points)
-	apiRequests := make([]float64, points)
-
-	for i := 0; i < points; i++ {
-		timestamp := now.Add(-period + time.Duration(i)*interval)
-		timestamps[i] = timestamp
-
-		// Generate sample data (in reality, this would come from stored metrics)
-		loginAttempts[i] = float64(5 + i%10)
-		failedLogins[i] = float64(1 + i%3)
-		apiRequests[i] = float64(50 + i%20)
-	}
-
-	return map[string]interface{}{
-		"period":     period.String(),
-		"interval":   interval.String(),
-		"timestamps": timestamps,
-		"series": map[string]interface{}{
-			"login_attempts": loginAttempts,
-			"failed_logins":  failedLogins,
-			"api_requests":   apiRequests,
-		},
-	}
 }
 
 func (h *MonitoringHandler) calculateSecurityScore(metrics *service.RealTimeMetrics, health *service.SystemHealth) int {
@@ -326,27 +299,6 @@ func (h *MonitoringHandler) getThreatLevel(metrics *service.RealTimeMetrics, hea
 	return "low"
 }
 
-func (h *MonitoringHandler) getRecentThreats() []map[string]interface{} {
-	// In a real implementation, this would fetch recent threats from the audit service
-	return []map[string]interface{}{
-		{
-			"type":        "brute_force_login",
-			"severity":    "warning",
-			"description": "Multiple failed login attempts from IP 192.168.1.100",
-			"timestamp":   time.Now().Add(-10 * time.Minute),
-		},
-	}
-}
-
-func (h *MonitoringHandler) getSecurityTrends() map[string]interface{} {
-	// In a real implementation, this would calculate trends from historical data
-	return map[string]interface{}{
-		"failed_logins_trend":       "stable",
-		"security_violations_trend": "decreasing",
-		"threat_detection_trend":    "stable",
-	}
-}
-
 func (h *MonitoringHandler) getSecurityRecommendations(metrics *service.RealTimeMetrics, health *service.SystemHealth) []string {
 	recommendations := make([]string, 0)
 
@@ -367,41 +319,4 @@ func (h *MonitoringHandler) getSecurityRecommendations(metrics *service.RealTime
 	}
 
 	return recommendations
-}
-
-func (h *MonitoringHandler) generateSampleAlerts(severity string, limit int) []map[string]interface{} {
-	// In a real implementation, this would fetch alerts from a database
-	alerts := make([]map[string]interface{}, 0)
-
-	sampleAlerts := []map[string]interface{}{
-		{
-			"id":          "alert_001",
-			"level":       "warning",
-			"type":        "high_failed_logins",
-			"title":       "High Failed Login Rate",
-			"description": "15 failed logins per minute detected",
-			"timestamp":   time.Now().Add(-5 * time.Minute),
-			"resolved":    false,
-		},
-		{
-			"id":          "alert_002",
-			"level":       "error",
-			"type":        "security_violation",
-			"title":       "Security Violation",
-			"description": "Unauthorized access attempt detected",
-			"timestamp":   time.Now().Add(-15 * time.Minute),
-			"resolved":    false,
-		},
-	}
-
-	for _, alert := range sampleAlerts {
-		if severity == "" || alert["level"] == severity {
-			alerts = append(alerts, alert)
-			if len(alerts) >= limit {
-				break
-			}
-		}
-	}
-
-	return alerts
 }

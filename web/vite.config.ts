@@ -60,7 +60,7 @@ export default defineConfig({
     port: 8888,
     proxy: {
       '/api': {
-        target: 'http://localhost:8080',
+        target: process.env.CILIKUBE_API_PROXY || 'http://localhost:8080',
         changeOrigin: true,
         ws: true,
       },

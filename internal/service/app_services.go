@@ -19,12 +19,16 @@ import (
 
 // AppServices serves as a collection of all application services, defined here uniformly
 type AppServices struct {
+	Plugins      *PluginService
+	OIDC         *OIDCService
+	Availability *AvailabilityService
 	// Cluster and installer services
-	ClusterService      *ClusterService
-	EnvironmentService  *EnvironmentService
-	AccessService       *AccessService
-	ApplicationService  *ApplicationService
-	InstallerService    InstallerService
+	ClusterService     *ClusterService
+	EnvironmentService *EnvironmentService
+	AccessService      *AccessService
+	ApplicationService *ApplicationService
+	InstallerService   InstallerService
+	ProvisionService   *ProvisionService
 
 	// [Added] Node metrics service
 	NodeMetricsService *NodeMetricsService
@@ -35,9 +39,6 @@ type AppServices struct {
 
 	// [Added] Summary service
 	SummaryService *SummaryService
-
-	// [Added] Event service
-	EventService *EventService
 
 	// [Added] CRD service
 	CRDService CRDService

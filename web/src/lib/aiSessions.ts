@@ -1,6 +1,5 @@
 import type { AiChatMessage } from '@/api/ai'
 
-const STORAGE_KEY = 'cilikube_ai_sessions_v1'
 const MAX_SESSIONS = 40
 const MAX_TITLE = 64
 
@@ -41,25 +40,6 @@ function uid() {
   return `ops_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`
 }
 
-function readAll(): AiSession[] {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY)
-    if (!raw) return []
-    const parsed = JSON.parse(raw) as AiSession[]
-    return Array.isArray(parsed) ? parsed : []
-  } catch {
-    return []
-  }
-}
-
-function writeAll(sessions: AiSession[]) {
-  try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(sessions.slice(0, MAX_SESSIONS)))
-  } catch {
-    /* quota / private mode */
-  }
-}
-
 export function sanitizeSessionTitle(raw: string): string {
   const t = raw.trim().replace(/\s+/g, ' ')
   if (!t) return ''
@@ -75,114 +55,138 @@ export function titleFromMessages(
   return sanitizeSessionTitle(first.content) || emptyTitle || EMPTY_CHAT_TITLE_KEY
 }
 
-export function listAiSessions(): AiSession[] {
-  return readAll().sort((a, b) => b.updatedAt - a.updatedAt)
-}
+// A session is always read and written under the same authenticated user and
+// cluster. Legacy browser-wide entries have no verifiable owner. Leave them
+// untouched and never hydrate them under the next account to sign in.
+export function aiSessionStore(account: string, clusterId: string, allowed: string[] = [clusterId]) {
+  const storageKey = 'cilikube_ai_sessions_v2:' + JSON.stringify([account, clusterId])
 
-export function getAiSession(id: string): AiSession | undefined {
-  return readAll().find((s) => s.id === id)
-}
-
-export function createAiSession(meta?: {
-  clusterId?: string
-  clusterName?: string
-  emptyTitle?: string
-}): AiSession {
-  const session: AiSession = {
-    id: uid(),
-    title: EMPTY_CHAT_TITLE_KEY,
-    titleCustom: false,
-    createdAt: Date.now(),
-    updatedAt: Date.now(),
-    messages: [],
-    clusterId: meta?.clusterId,
-    clusterName: meta?.clusterName,
-  }
-  writeAll([session, ...readAll()])
-  return session
-}
-
-export function saveAiSession(session: AiSession, emptyTitle = EMPTY_CHAT_TITLE_KEY) {
-  const prev = readAll().find((s) => s.id === session.id)
-  const titleCustom = Boolean(session.titleCustom ?? prev?.titleCustom)
-  const all = readAll().filter((s) => s.id !== session.id)
-  let title: string
-  if (titleCustom) {
-    const cleaned = sanitizeSessionTitle(session.title)
-    title = isEmptyChatTitle(cleaned) ? EMPTY_CHAT_TITLE_KEY : cleaned || prev?.title || EMPTY_CHAT_TITLE_KEY
-  } else if (session.messages.length) {
-    title = titleFromMessages(session.messages, emptyTitle)
-  } else if (isEmptyChatTitle(session.title) || isEmptyChatTitle(prev?.title)) {
-    title = EMPTY_CHAT_TITLE_KEY
-  } else {
-    title = session.title || prev?.title || EMPTY_CHAT_TITLE_KEY
-  }
-  const next: AiSession = {
-    ...session,
-    titleCustom,
-    title,
-    updatedAt: Date.now(),
-  }
-  writeAll([next, ...all])
-  return next
-}
-
-/** Normalize legacy localized empty titles ("新对话" / "New chat") to the sentinel. */
-export function migrateEmptyChatTitles(): AiSession[] {
-  const all = readAll()
-  let changed = false
-  const next = all.map((s) => {
-    if (!s.titleCustom && isEmptyChatTitle(s.title) && s.title !== EMPTY_CHAT_TITLE_KEY) {
-      changed = true
-      return { ...s, title: EMPTY_CHAT_TITLE_KEY }
+  function readAll(): AiSession[] {
+    try {
+      const raw = localStorage.getItem(storageKey)
+      if (!raw) return []
+      const parsed = JSON.parse(raw) as AiSession[]
+      if (!Array.isArray(parsed)) return []
+      return parsed.filter(s => typeof s?.id === 'string' && typeof s.title === 'string' &&
+        s.clusterId === clusterId && Array.isArray(s.messages) &&
+        s.messages.every(m => typeof m?.content === 'string' && (m.role === 'user' || m.role === 'assistant')))
+    } catch {
+      return []
     }
-    return s
-  })
-  if (changed) writeAll(next)
-  return next.sort((a, b) => b.updatedAt - a.updatedAt)
-}
-
-export function renameAiSession(id: string, title: string): AiSession | undefined {
-  const cur = getAiSession(id)
-  if (!cur) return undefined
-  const nextTitle = sanitizeSessionTitle(title)
-  if (!nextTitle) return cur
-  return saveAiSession({
-    ...cur,
-    title: nextTitle,
-    titleCustom: true,
-  })
-}
-
-export function duplicateAiSession(
-  id: string,
-  opts?: { emptyTitle?: string; copySuffix?: string },
-): AiSession | undefined {
-  const cur = getAiSession(id)
-  if (!cur) return undefined
-  const emptyLabel = opts?.emptyTitle || 'New chat'
-  const suffix = opts?.copySuffix || ' (copy)'
-  const shown = displayChatTitle(cur.title, emptyLabel)
-  const base = shown.replace(/\s*(\(copy\)|（副本）)$/u, '')
-  const copy: AiSession = {
-    ...cur,
-    id: uid(),
-    title: sanitizeSessionTitle(`${base}${suffix}`) || `${emptyLabel}${suffix}`,
-    titleCustom: true,
-    createdAt: Date.now(),
-    updatedAt: Date.now(),
-    messages: structuredClone(cur.messages),
   }
-  writeAll([copy, ...readAll()])
-  return copy
-}
 
-export function deleteAiSession(id: string) {
-  writeAll(readAll().filter((s) => s.id !== id))
-}
+  function writeAll(sessions: AiSession[]) {
+    try {
+      if (!sessions.length) localStorage.removeItem(storageKey)
+      else localStorage.setItem(storageKey, JSON.stringify(sessions.slice(0, MAX_SESSIONS)))
+    } catch {
+      /* quota / private mode */
+    }
+  }
 
-export function clearAiSessions() {
-  writeAll([])
+  function visible(session: AiSession) {
+    return allowed.includes(clusterId) && session.messages.every(m => !m.clusterId || allowed.includes(m.clusterId))
+  }
+
+  function listAiSessions(): AiSession[] {
+    return readAll().filter(visible).sort((a, b) => b.updatedAt - a.updatedAt)
+  }
+
+  function getAiSession(id: string): AiSession | undefined {
+    return readAll().find((s) => s.id === id && visible(s))
+  }
+
+  function createAiSession(meta?: {
+    clusterName?: string
+    emptyTitle?: string
+  }): AiSession {
+    const session: AiSession = {
+      id: uid(),
+      title: EMPTY_CHAT_TITLE_KEY,
+      titleCustom: false,
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+      messages: [],
+      clusterId,
+      clusterName: meta?.clusterName,
+    }
+    writeAll([session, ...readAll()])
+    return session
+  }
+
+  function saveAiSession(session: AiSession, emptyTitle = EMPTY_CHAT_TITLE_KEY) {
+    if (session.clusterId !== clusterId) return
+    const prev = readAll().find((s) => s.id === session.id)
+    const titleCustom = Boolean(session.titleCustom ?? prev?.titleCustom)
+    const all = readAll().filter((s) => s.id !== session.id)
+    let title: string
+    if (titleCustom) {
+      const cleaned = sanitizeSessionTitle(session.title)
+      title = isEmptyChatTitle(cleaned) ? EMPTY_CHAT_TITLE_KEY : cleaned || prev?.title || EMPTY_CHAT_TITLE_KEY
+    } else if (session.messages.length) {
+      title = titleFromMessages(session.messages, emptyTitle)
+    } else if (isEmptyChatTitle(session.title) || isEmptyChatTitle(prev?.title)) {
+      title = EMPTY_CHAT_TITLE_KEY
+    } else {
+      title = session.title || prev?.title || EMPTY_CHAT_TITLE_KEY
+    }
+    const next: AiSession = {
+      ...session,
+      titleCustom,
+      title,
+      updatedAt: Date.now(),
+    }
+    writeAll([next, ...all])
+    return next
+  }
+
+  function renameAiSession(id: string, title: string): AiSession | undefined {
+    const cur = getAiSession(id)
+    if (!cur) return undefined
+    const nextTitle = sanitizeSessionTitle(title)
+    if (!nextTitle) return cur
+    return saveAiSession({
+      ...cur,
+      title: nextTitle,
+      titleCustom: true,
+    })
+  }
+
+  function duplicateAiSession(
+    id: string,
+    opts?: { emptyTitle?: string; copySuffix?: string },
+  ): AiSession | undefined {
+    const cur = getAiSession(id)
+    if (!cur) return undefined
+    const emptyLabel = opts?.emptyTitle || 'New chat'
+    const suffix = opts?.copySuffix || ' (copy)'
+    const shown = displayChatTitle(cur.title, emptyLabel)
+    const base = shown.replace(/\s*(\(copy\)|（副本）)$/u, '')
+    const copy: AiSession = {
+      ...cur,
+      id: uid(),
+      title: sanitizeSessionTitle(`${base}${suffix}`) || `${emptyLabel}${suffix}`,
+      titleCustom: true,
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+      messages: structuredClone(cur.messages),
+    }
+    writeAll([copy, ...readAll()])
+    return copy
+  }
+
+  function deleteAiSession(id: string) {
+    writeAll(readAll().filter((s) => s.id !== id))
+  }
+
+  function clearAiSessions() {
+    writeAll(readAll().filter(s => !visible(s)))
+  }
+
+  return {
+    listAiSessions, getAiSession, createAiSession, saveAiSession,
+    renameAiSession, duplicateAiSession, deleteAiSession, clearAiSessions,
+  }
 }
 
 function startOfDay(d: Date) {

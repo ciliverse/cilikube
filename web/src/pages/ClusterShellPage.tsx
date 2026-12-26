@@ -43,6 +43,8 @@ export function ClusterShellPage() {
   const fitRef = useRef<FitAddon | null>(null)
   const wsRef = useRef<WebSocket | null>(null)
   const kindRef = useRef<'kubectl' | 'node' | null>(null)
+  const [termReady, setTermReady] = useState(false)
+  const autoNode = useRef('')
 
   useEffect(() => {
     if (!hostRef.current || termRef.current) return
@@ -62,6 +64,7 @@ export function ClusterShellPage() {
     term.writeln(t('shell.hint'))
     termRef.current = term
     fitRef.current = fit
+    setTermReady(true)
     const onResize = () => {
       try {
         fit.fit()
@@ -86,8 +89,10 @@ export function ClusterShellPage() {
       dataDisp.dispose()
       resizeDisp.dispose()
       wsRef.current?.close(1000, 'unmount')
+      wsRef.current = null
       term.dispose()
       termRef.current = null
+      setTermReady(false)
     }
   }, [t])
 
@@ -97,16 +102,17 @@ export function ClusterShellPage() {
     setStatus('closed')
   }
 
-  const connect = (kind: 'kubectl' | 'node') => {
-    if (kind === 'node' && !nodeName.trim()) return
+  const connect = (kind: 'kubectl' | 'node', name = nodeName) => {
+    const target = name.trim()
+    if (kind === 'node' && !target) return
     disconnect()
     setStatus('connecting')
     termRef.current?.clear()
     termRef.current?.writeln(
-      kind === 'node' ? t('shell.connectingNode', { name: nodeName.trim() }) : t('shell.connectingKubectl'),
+      kind === 'node' ? t('shell.connectingNode', { name: target }) : t('shell.connectingKubectl'),
     )
     kindRef.current = kind
-    const ws = new WebSocket(shellUrl(kind, nodeName.trim()))
+    const ws = new WebSocket(shellUrl(kind, target))
     ws.binaryType = 'arraybuffer'
     wsRef.current = ws
     ws.onopen = () => {
@@ -124,6 +130,20 @@ export function ClusterShellPage() {
       else if (ev.data instanceof ArrayBuffer) termRef.current?.write(new Uint8Array(ev.data))
     }
   }
+
+  useEffect(() => {
+    setNodeName(params.get('node') || '')
+  }, [params])
+
+  useEffect(() => {
+    const node = params.get('node')?.trim() || ''
+    if (!isAdmin || !termReady || !node) return
+    if (autoNode.current === node && wsRef.current?.readyState === WebSocket.OPEN) return
+    autoNode.current = node
+    connect('node', node)
+    // connect is recreated each render; this effect should run only when the target node or terminal becomes ready.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isAdmin, termReady, params])
 
   return (
     <div className="flex h-full min-h-0 flex-col gap-3">

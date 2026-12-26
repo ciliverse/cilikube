@@ -26,11 +26,11 @@ func (h *SummaryHandler) GetResourceSummary(c *gin.Context) {
 		return
 	}
 
-	summary, errs := h.service.GetResourceSummary(k8sClient.Clientset)
+	summary, errs := h.service.GetResourceSummary(c.Request.Context(), k8sClient.Clientset)
 	if len(errs) > 0 {
 		// Log errors but still return the summary with available data
-		for resource, err := range errs {
-			c.Header("X-Resource-Error-"+resource, err.Error())
+		for resource := range errs {
+			c.Header("X-Resource-Error-"+resource, "unavailable")
 		}
 	}
 

@@ -11,7 +11,9 @@ import (
 )
 
 type AccessService struct {
-	store store.Store
+	store    store.Store
+	Projects *ProjectService
+	Security *SecurityService
 }
 
 func NewAccessService(st store.Store) *AccessService {
@@ -59,24 +61,51 @@ func (s *AccessService) DecisionFor(userID uint, role string) AccessDecision {
 			}
 		}
 	}
+	if userID == 0 {
+		return AccessDecision{}
+	}
+	if repo, ok := s.store.(interface {
+		EffectiveGrants(uint) ([]store.AccessGrant, bool, error)
+	}); ok {
+		grants, scoped, err := repo.EffectiveGrants(userID)
+		if err != nil {
+			return AccessDecision{}
+		}
+		return AccessDecision{Unrestricted: !scoped, Grants: grants}
+	}
 	grants, err := s.store.ListAccessGrantsByUser(userID)
-	if err != nil || len(grants) == 0 {
+	if err != nil {
+		// A failed lookup is not evidence that this account has no restrictions.
+		return AccessDecision{}
+	}
+	if len(grants) == 0 {
 		return AccessDecision{Unrestricted: true}
 	}
 	return AccessDecision{Grants: grants}
 }
 
 func (s *AccessService) DecisionFromContext(c *gin.Context) AccessDecision {
+	const key = "cilikube.accessDecision"
+	if cached, ok := c.Get(key); ok {
+		return cached.(AccessDecision)
+	}
 	uid, _ := UserIDFromContext(c)
-	return s.DecisionFor(uid, RoleFromContext(c))
+	d := s.DecisionFor(uid, RoleFromContext(c))
+	if s.Projects != nil {
+		d.valid = s.Projects.scopeCheck(c.Request.Context())
+	}
+	c.Set(key, d)
+	return d
 }
 
-func (s *AccessService) Snapshot(userID uint, role string) models.AccessSnapshot {
-	d := s.DecisionFor(userID, role)
+func (d AccessDecision) Snapshot() models.AccessSnapshot {
 	out := models.AccessSnapshot{Unrestricted: d.Unrestricted, Grants: []models.AccessGrantResponse{}}
 	for _, g := range d.Grants {
+		if !d.accept(g) {
+			continue
+		}
 		out.Grants = append(out.Grants, models.AccessGrantResponse{
-			ID: g.ID, UserID: g.UserID, ClusterID: g.ClusterID, Namespace: g.Namespace,
+			ID: g.ID, UserID: g.UserID, ClusterID: g.ClusterID, Namespace: g.Namespace, Source: g.Source, ProjectID: g.ProjectID, ScopeRole: g.ScopeRole,
 		})
 	}
 	return out

@@ -5,12 +5,16 @@ import {
   fetchOAuthProviders,
   login as loginApi,
   register,
+  supportsPasskeys,
   verifyMfa,
   type LoginResult,
   type OAuthProviderInfo,
 } from '@/api/auth'
+import { useQuery } from '@tanstack/react-query'
+import { oidcInfo, startOIDC } from '@/api/oidc'
 import { fetchShowcaseInfo, type ShowcaseInfo } from '@/api/showcase'
 import { useAuth } from '@/store/auth'
+import { AuthenticatorCode } from '@/components/AuthenticatorCode'
 import { BrandMark } from '@/components/BrandMark'
 import { ParticleField } from '@/components/ParticleField'
 import { StarSupportRotator } from '@/components/StarSupportCta'
@@ -28,7 +32,7 @@ function GitHubMark({ className }: { className?: string }) {
 
 export function LoginPage() {
   const { t } = useTranslation()
-  const { applySession, isAuthenticated } = useAuth()
+  const { applySession, isAuthenticated, signInNotice } = useAuth()
   const navigate = useNavigate()
   const [mode, setMode] = useState<'login' | 'register'>('login')
   const [username, setUsername] = useState('')
@@ -44,6 +48,7 @@ export function LoginPage() {
   const [oauthHint, setOauthHint] = useState('')
   const [showcase, setShowcase] = useState<ShowcaseInfo | null>(null)
   const [mfaToken, setMfaToken] = useState('')
+  const oidc = useQuery({ queryKey: ['oidc-info'], queryFn: oidcInfo, retry: false })
   const [mfaCode, setMfaCode] = useState('')
 
   useEffect(() => {
@@ -91,27 +96,54 @@ export function LoginPage() {
 
   const readyProviders = providers.filter((p) => p.login_ready && p.auth_url)
 
+  const resetChallenge = () => {
+    setMfaToken('')
+    setMfaCode('')
+    setError('')
+  }
+
   const onSubmit = async (e: FormEvent) => {
     e.preventDefault()
+    if (loading || (mfaToken && mfaCode.length !== 6)) return
     setLoading(true)
     setError('')
     try {
-      if (mode === 'register') {
-        await register(username.trim(), email.trim(), password)
-        applySession(await loginApi(username.trim(), password))
-        navigate('/ai')
+      if (mfaToken) {
+        applySession(await verifyMfa(mfaToken, mfaCode))
       } else {
-        const result = await loginApi(username, password)
+        if (mode === 'register') {
+          await register(username.trim(), email.trim(), password)
+          setMode('login')
+        }
+        const result = await loginApi(username.trim(), password)
+        setPassword('')
         if (result.mfa_required && result.mfa_token) {
           setMfaToken(result.mfa_token)
           return
         }
         applySession(result)
-        navigate('/ai')
       }
+      navigate('/ai', { replace: true })
     } catch (err: any) {
-      setError(err?.response?.data?.message || err?.message || t('login.requestFailed'))
+      if (mfaToken) {
+        // Each verification consumes the challenge, even when the code is incorrect.
+        resetChallenge()
+        setError(t('login.mfaRetry'))
+      } else {
+        setError(err?.response?.data?.message || err?.message || t('login.requestFailed'))
+      }
     } finally {
+      setLoading(false)
+    }
+  }
+
+  const redirectToIdentity = async () => {
+    setError('')
+    setLoading(true)
+    try {
+      await startOIDC()
+    } catch {
+      setError(t('oidc.unavailable'))
       setLoading(false)
     }
   }
@@ -132,7 +164,7 @@ export function LoginPage() {
         `/api/v1/auth/passkey/login/finish?session_id=${encodeURIComponent(begin.session_id)}`,
         cred.toJSON(),
       )
-      if (data.token) applySession(data)
+      applySession(data)
       navigate('/ai')
     } catch (err: any) {
       setError(err?.message || t('login.requestFailed'))
@@ -156,7 +188,7 @@ export function LoginPage() {
           <canvas> at its intrinsic 300x150. */}
       <ParticleField className="pointer-events-none fixed inset-0 h-full w-full" />
 
-      <div className="login-enter relative mx-auto grid w-full max-w-[1100px] flex-1 lg:grid-cols-[1fr_minmax(0,26rem)] lg:items-center lg:gap-x-10 xl:gap-x-16">
+      <div className="login-enter relative mx-auto grid w-full max-w-[1100px] flex-1 content-center gap-y-4 lg:grid-cols-[1fr_minmax(0,26rem)] lg:items-center lg:gap-x-10 xl:gap-x-16">
         {/* Brand / pitch — top on mobile, left on desktop */}
         <aside className="login-brand flex flex-col items-center px-5 pb-3 pt-[max(1.25rem,env(safe-area-inset-top))] text-center sm:px-8 lg:items-start lg:justify-center lg:px-6 lg:py-8 lg:text-left xl:px-2">
           <div className="flex w-full max-w-md flex-col items-center justify-center lg:items-start">
@@ -197,98 +229,96 @@ export function LoginPage() {
             onSubmit={onSubmit}
           >
             <div>
-              <div className="hud-label">{t('login.authenticate')}</div>
+              <div className="hud-label">{t(mfaToken ? 'login.mfaStep' : 'login.authenticate')}</div>
               <h1 className="mt-1 font-display text-xl font-bold tracking-[0.12em] text-text">
-                {mode === 'login' ? t('login.signIn') : t('login.register')}
+                {mfaToken ? t('login.mfaTitle') : mode === 'login' ? t('login.signIn') : t('login.register')}
               </h1>
-              <p className="mt-1 text-[13px] text-text-dim">
-                {mode === 'login' ? t('login.subtitle') : t('login.createAccount')}
+              <p className="mt-1 break-words text-[13px] text-text-dim">
+                {mfaToken ? t('login.mfaHint', { username: username.trim() }) : mode === 'login' ? t('login.subtitle') : t('login.createAccount')}
               </p>
             </div>
 
-            {showcase?.accounts?.length ? (
-              <div className="rounded border border-cyan/30 bg-cyan/5 px-3 py-2.5">
-                <div className="mb-2 flex items-center justify-between gap-2">
-                  <div className="hud-label text-cyan">{t('login.accounts')}</div>
-                  <span className="shrink-0 text-[10px] text-text-dim">{t('login.clickToFill')}</span>
-                </div>
-                <div className="flex flex-col gap-2">
-                  {showcase.accounts.map((a) => (
-                    <button
-                      key={a.username}
-                      type="button"
-                      className="w-full rounded border border-line/60 bg-bg/50 px-3 py-2 text-left transition hover:border-cyan/50"
-                      onClick={() => fillAccount(a.username, a.password)}
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="font-mono text-sm font-medium text-text">{a.username}</span>
-                        <span className="shrink-0 rounded bg-cyan/10 px-1.5 py-0.5 text-[10px] tracking-wide text-cyan uppercase">
-                          {a.role}
-                        </span>
-                      </div>
-                      {a.username === 'directory' ? (
-                        <div className="mt-0.5 text-[10px] text-text-dim">{t('login.directoryNote')}</div>
-                      ) : null}
-                      <div className="mt-0.5 break-all font-mono text-[11px] leading-snug text-text-dim">
-                        {a.password}
-                      </div>
-                    </button>
-                  ))}
-                </div>
-              </div>
-            ) : null}
-
-            <label className="block space-y-1">
-              <span className="hud-label">{t('login.username')}</span>
-              <Input
-                className="h-11 text-base sm:h-10 sm:text-sm"
-                value={username}
-                onChange={(e) => setUsername(e.target.value)}
-                autoComplete="username"
-                required
-              />
-            </label>
-            {mode === 'register' ? (
-              <label className="block space-y-1">
-                <span className="hud-label">{t('login.email')}</span>
-                <Input
-                  className="h-11 text-base sm:h-10 sm:text-sm"
-                  type="email"
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  autoComplete="email"
-                  required
-                />
-              </label>
-            ) : null}
-            <label className="block space-y-1">
-              <span className="hud-label">{t('login.password')}</span>
-              <Input
-                className="h-11 text-base sm:h-10 sm:text-sm"
-                type="password"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
-                required
-              />
-            </label>
-
             {mfaToken ? (
-              <label className="block space-y-1">
-                <span className="hud-label">{t('login.mfaCode')}</span>
-                <Input
-                  className="h-11 text-base sm:h-10 sm:text-sm"
-                  inputMode="numeric"
-                  autoComplete="one-time-code"
-                  value={mfaCode}
-                  onChange={(e) => setMfaCode(e.target.value)}
-                  required
-                />
-              </label>
-            ) : null}
+              <AuthenticatorCode value={mfaCode} onChange={setMfaCode} disabled={loading} />
+            ) : (
+              <>
+                {signInNotice === 'passwordChanged' && mode === 'login' && !error && (
+                  <p role="status" className="text-sm text-ok">{t('forcePassword.changedSignIn')}</p>
+                )}
+                {signInNotice === 'logoutUnconfirmed' && (
+                  <p role="alert" className="text-sm text-warn">{t('login.logoutUnconfirmed')}</p>
+                )}
+                {showcase?.accounts?.length ? (
+                  <div className="rounded border border-cyan/30 bg-cyan/5 px-3 py-2.5">
+                    <div className="mb-2 flex items-center justify-between gap-2">
+                      <div className="hud-label text-cyan">{t('login.accounts')}</div>
+                      <span className="shrink-0 text-[10px] text-text-dim">{t('login.clickToFill')}</span>
+                    </div>
+                    <div className="flex flex-col gap-2">
+                      {showcase.accounts.map((a) => (
+                        <button
+                          key={a.username}
+                          type="button"
+                          className="w-full rounded border border-line/60 bg-bg/50 px-3 py-2 text-left transition hover:border-cyan/50"
+                          onClick={() => fillAccount(a.username, a.password)}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-mono text-sm font-medium text-text">{a.username}</span>
+                            <span className="shrink-0 rounded bg-cyan/10 px-1.5 py-0.5 text-[10px] tracking-wide text-cyan uppercase">
+                              {a.role}
+                            </span>
+                          </div>
+                          {a.username === 'directory' ? (
+                            <div className="mt-0.5 text-[10px] text-text-dim">{t('login.directoryNote')}</div>
+                          ) : null}
+                          <div className="mt-0.5 break-all font-mono text-[11px] leading-snug text-text-dim">
+                            {a.password}
+                          </div>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                ) : null}
+
+                <label className="block space-y-1">
+                  <span className="hud-label">{t('login.username')}</span>
+                  <Input
+                    className="h-11 text-base sm:h-10 sm:text-sm"
+                    value={username}
+                    onChange={(e) => setUsername(e.target.value)}
+                    autoComplete="username"
+                    required
+                  />
+                </label>
+                {mode === 'register' ? (
+                  <label className="block space-y-1">
+                    <span className="hud-label">{t('login.email')}</span>
+                    <Input
+                      className="h-11 text-base sm:h-10 sm:text-sm"
+                      type="email"
+                      value={email}
+                      onChange={(e) => setEmail(e.target.value)}
+                      autoComplete="email"
+                      required
+                    />
+                  </label>
+                ) : null}
+                <label className="block space-y-1">
+                  <span className="hud-label">{t('login.password')}</span>
+                  <Input
+                    className="h-11 text-base sm:h-10 sm:text-sm"
+                    type="password"
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
+                    required
+                  />
+                </label>
+              </>
+            )}
 
             {error ? (
-              <div className="rounded border border-danger/40 bg-danger/10 px-3 py-2 text-sm text-danger">
+              <div role="alert" className="rounded border border-danger/40 bg-danger/10 px-3 py-2 text-sm text-danger">
                 {error}
               </div>
             ) : null}
@@ -296,95 +326,87 @@ export function LoginPage() {
             <Button
               type="submit"
               className="h-11 w-full tracking-[0.14em] uppercase sm:h-10"
-              disabled={loading}
+              disabled={loading || Boolean(mfaToken && mfaCode.length !== 6)}
             >
-              {loading
-                ? t('common.loading')
-                : mode === 'login'
-                  ? t('login.enter')
-                  : t('login.createAccount')}
+              {loading ? t('common.loading') : mfaToken ? t('login.verifyMfa') :
+                mode === 'login' ? t('login.enter') : t('login.createAccount')}
             </Button>
 
             {mfaToken ? (
-              <Button
-                type="button"
-                variant="outline"
-                className="h-11 w-full sm:h-10"
-                disabled={loading || !mfaCode}
-                onClick={() => {
-                  setLoading(true)
-                  setError('')
-                  verifyMfa(mfaToken, mfaCode)
-                    .then((result) => {
-                      applySession(result)
-                      navigate('/ai')
-                    })
-                    .catch((err: any) => setError(err?.message || t('login.requestFailed')))
-                    .finally(() => setLoading(false))
-                }}
-              >
-                {t('login.verifyMfa')}
+              <Button type="button" variant="ghost" className="w-full" disabled={loading} onClick={resetChallenge}>
+                {t('login.backToPassword')}
               </Button>
-            ) : null}
-            <Button
-              type="button"
-              variant="ghost"
-              className="h-11 w-full sm:h-10"
-              disabled={loading}
-              onClick={() => void passkeyLogin()}
-            >
-              {t('login.passkey')}
-            </Button>
-
-            {allowRegistration ? (
-              <button
-                type="button"
-                className="w-full text-center text-xs tracking-[0.12em] text-cyan uppercase hover:underline"
-                onClick={() => {
-                  setMode((m) => (m === 'login' ? 'register' : 'login'))
-                  setError('')
-                }}
-              >
-                {mode === 'login' ? t('login.needAccount') : t('login.haveAccount')}
-              </button>
-            ) : null}
-
-            {oauthStatus === 'partial' || oauthStatus === 'error' ? (
-              <div className="rounded border border-warn/40 bg-warn/10 px-3 py-2 text-xs text-warn">
-                {oauthHint}
-              </div>
-            ) : null}
-
-            {oauthStatus === 'ready' && readyProviders.length ? (
+            ) : (
               <>
-                <div className="flex items-center gap-3 text-[11px] tracking-[0.14em] text-text-dim uppercase">
-                  <span className="h-px flex-1 bg-line" />
-                  {t('login.or')}
-                  <span className="h-px flex-1 bg-line" />
-                </div>
-                {readyProviders.map((p) => (
-                  <Button
-                    key={p.name}
+                <Button
+                  type="button"
+                  variant="ghost"
+                  className="h-11 w-full sm:h-10"
+                  disabled={loading || !supportsPasskeys()}
+                  onClick={() => void passkeyLogin()}
+                >
+                  {t('login.passkey')}
+                </Button>
+
+                {oidc.data?.enabled && mode === 'login' && (
+                  <Button type="button" variant="outline" className="min-h-11 w-full whitespace-normal break-all"
+                    disabled={loading} onClick={() => void redirectToIdentity()}>
+                    {t('oidc.login', { name: oidc.data.name })}
+                  </Button>
+                )}
+                {!supportsPasskeys() && <p className="text-xs text-text-dim">{t('login.passkeyUnavailable')}</p>}
+                {allowRegistration ? (
+                  <button
+                    disabled={loading}
                     type="button"
-                    variant="outline"
-                    className="inline-flex h-11 w-full items-center justify-center gap-2 tracking-[0.14em] uppercase"
+                    className="w-full text-center text-xs tracking-[0.12em] text-cyan uppercase hover:underline"
                     onClick={() => {
-                      window.location.href = p.auth_url!
+                      setMode((m) => (m === 'login' ? 'register' : 'login'))
+                      setError('')
                     }}
                   >
-                    {p.name === 'github' ? <GitHubMark className="h-4 w-4 shrink-0" /> : null}
-                    {p.name === 'github'
-                      ? t('login.continueGithub')
-                      : `${t('login.enter')} ${p.display_name || p.name}`}
-                  </Button>
-                ))}
-                {allowRegistration ? (
-                  <p className="text-center text-[10px] text-text-dim">{t('login.oauthViewerHint')}</p>
-                ) : (
-                  <p className="text-center text-[10px] text-text-dim">{t('login.oauthLinkedOnly')}</p>
-                )}
+                    {mode === 'login' ? t('login.needAccount') : t('login.haveAccount')}
+                  </button>
+                ) : null}
+
+                {oauthStatus === 'partial' || oauthStatus === 'error' ? (
+                  <div className="rounded border border-warn/40 bg-warn/10 px-3 py-2 text-xs text-warn">
+                    {oauthHint}
+                  </div>
+                ) : null}
+
+                {oauthStatus === 'ready' && readyProviders.length ? (
+                  <>
+                    <div className="flex items-center gap-3 text-[11px] tracking-[0.14em] text-text-dim uppercase">
+                      <span className="h-px flex-1 bg-line" />
+                      {t('login.or')}
+                      <span className="h-px flex-1 bg-line" />
+                    </div>
+                    {readyProviders.map((p) => (
+                      <Button
+                        key={p.name}
+                        type="button"
+                        variant="outline"
+                        className="inline-flex h-11 w-full items-center justify-center gap-2 tracking-[0.14em] uppercase"
+                        onClick={() => {
+                          window.location.href = p.auth_url!
+                        }}
+                      >
+                        {p.name === 'github' ? <GitHubMark className="h-4 w-4 shrink-0" /> : null}
+                        {p.name === 'github'
+                          ? t('login.continueGithub')
+                          : `${t('login.enter')} ${p.display_name || p.name}`}
+                      </Button>
+                    ))}
+                    {allowRegistration ? (
+                      <p className="text-center text-[10px] text-text-dim">{t('login.oauthViewerHint')}</p>
+                    ) : (
+                      <p className="text-center text-[10px] text-text-dim">{t('login.oauthLinkedOnly')}</p>
+                    )}
+                  </>
+                ) : null}
               </>
-            ) : null}
+            )}
           </form>
         </main>
       </div>

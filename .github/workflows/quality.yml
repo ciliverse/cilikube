@@ -1,0 +1,100 @@
+name: Pull request checks
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: quality-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  web:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: web/package.json
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+      - run: make check-version
+      - run: pnpm --dir web install --frozen-lockfile
+      - run: pnpm --dir web lint
+      - run: pnpm --dir web test
+      - run: pnpm --dir web build
+
+  backend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: go vet ./...
+      - run: go test -count=1 ./...
+
+  integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: tests/integration/package.json
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: pnpm
+          cache-dependency-path: |
+            web/pnpm-lock.yaml
+            tests/integration/pnpm-lock.yaml
+      - run: pnpm --dir web install --frozen-lockfile
+      - run: pnpm --dir tests/integration install --frozen-lockfile
+      - run: pnpm --dir tests/integration exec playwright-core install --with-deps --only-shell chromium
+      - run: docker pull postgres:16-alpine
+      - run: make test-integration
+        env:
+          CILIKUBE_TEST_HA: '1'
+
+  chart:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: azure/setup-helm@v4
+        with:
+          version: v3.19.0
+      - run: helm lint deployments/helm/cilikube
+      - run: bash tests/integration/check-chart.sh
+      - run: helm template cilikube deployments/helm/cilikube > /dev/null
+      - name: Render optional read permissions
+        run: >-
+          helm template cilikube deployments/helm/cilikube
+          --set rbac.readDiagnostics=true,rbac.readArgoApplications=true
+          --set rbac.readCompliance=true,rbac.readVolumeSnapshots=true > /dev/null
+      - name: Render snapshot creation and delivery settings
+        run: >-
+          helm template cilikube deployments/helm/cilikube
+          --set rbac.createVolumeSnapshots=true,audit.existingSecret=delivery-endpoint
+          --set loki.existingSecret=log-tokens
+          --set-string loki.sources.demo.url=https://logs.example.org > /dev/null
+      - name: Reject unsafe extensions before rendering
+        run: |
+          for value in rbac.createVolumeSnapshots=false audit.autoPrune=false loki.sources.demo.token=invalid; do
+            if helm template cilikube deployments/helm/cilikube --set-string loki.sources.demo.url=https://logs.example.org --set-string "$value" > /dev/null 2>&1; then
+              echo "The chart accepted an unsafe value for ${value%%=*}"
+              exit 1
+            fi
+          done

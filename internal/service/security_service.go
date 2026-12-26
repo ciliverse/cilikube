@@ -39,7 +39,7 @@ func (e PasswordValidationError) Error() string {
 // ValidatePassword validates password against security policy
 func (s *SecurityService) ValidatePassword(password string) []PasswordValidationError {
 	var errors []PasswordValidationError
-	policy := s.config.Security.Password
+	policy := s.config.SecuritySnapshot().Password
 
 	// Check minimum length
 	if len(password) < policy.MinLength {
@@ -111,12 +111,13 @@ func (s *SecurityService) ValidatePassword(password string) []PasswordValidation
 
 // CheckAccountLockout checks if an account is locked due to failed login attempts
 func (s *SecurityService) CheckAccountLockout(userID uint) (bool, time.Time, error) {
-	if !s.config.Security.AccountLock.Enabled {
+	lockPolicy := s.config.SecuritySnapshot().AccountLock
+	if !lockPolicy.Enabled {
 		return false, time.Time{}, nil
 	}
 
 	// Get recent failed login attempts
-	since := time.Now().Add(-s.config.Security.AccountLock.ResetAfter)
+	since := time.Now().Add(-lockPolicy.ResetAfter)
 	attempts, _, err := s.store.GetAuditLogsByUserID(userID, 0, 100)
 	if err != nil {
 		return false, time.Time{}, fmt.Errorf("failed to get audit logs: %w", err)
@@ -143,8 +144,8 @@ func (s *SecurityService) CheckAccountLockout(userID uint) (bool, time.Time, err
 	}
 
 	// Check if account should be locked
-	if failedCount >= s.config.Security.AccountLock.MaxFailedAttempts {
-		lockoutEnd := lastFailedAttempt.Add(s.config.Security.AccountLock.LockoutDuration)
+	if failedCount >= lockPolicy.MaxFailedAttempts {
+		lockoutEnd := lastFailedAttempt.Add(lockPolicy.LockoutDuration)
 		if time.Now().Before(lockoutEnd) {
 			return true, lockoutEnd, nil
 		}
@@ -162,7 +163,7 @@ func (s *SecurityService) RecordFailedLogin(userID *uint, username, ipAddress, u
 		ResourceID: username,
 		IPAddress:  ipAddress,
 		UserAgent:  userAgent,
-		Details:    fmt.Sprintf("Failed login attempt for username: %s", username),
+		Details:    `{"result":"failure"}`,
 	}
 
 	return s.store.CreateAuditLog(auditLog)
@@ -182,7 +183,7 @@ func (s *SecurityService) RecordSuccessfulLogin(userID uint, ipAddress, userAgen
 		ResourceID: fmt.Sprintf("%d", userID),
 		IPAddress:  ipAddress,
 		UserAgent:  userAgent,
-		Details:    details,
+		Details:    auditDetailsJSON(details),
 	}
 
 	return s.store.CreateAuditLog(auditLog)
@@ -201,31 +202,16 @@ type SessionInfo struct {
 
 // CreateSession creates a new user session persisted in the store
 func (s *SecurityService) CreateSession(userID uint, ipAddress, userAgent string) (string, error) {
+	return s.createSessionUntil(userID, ipAddress, userAgent, time.Time{})
+}
+
+func (s *SecurityService) createSessionUntil(userID uint, ipAddress, userAgent string, deadline time.Time) (string, error) {
 	sessionID := generateSessionID()
 	now := time.Now()
-	absoluteTimeout := s.config.Security.Session.AbsoluteTimeout
+	sessionPolicy := s.config.SecuritySnapshot().Session
+	absoluteTimeout := sessionPolicy.AbsoluteTimeout
 	if absoluteTimeout <= 0 {
 		absoluteTimeout = 8 * time.Hour
-	}
-
-	// Enforce concurrent session limit
-	if s.config.Security.Session.MaxConcurrentSessions > 0 {
-		existing, err := s.store.GetUserSessions(userID)
-		if err == nil && len(existing) >= s.config.Security.Session.MaxConcurrentSessions {
-			overflow := len(existing) - s.config.Security.Session.MaxConcurrentSessions + 1
-			// Evict oldest sessions first
-			for overflow > 0 && len(existing) > 0 {
-				oldestIdx := 0
-				for i := 1; i < len(existing); i++ {
-					if existing[i].CreatedAt.Before(existing[oldestIdx].CreatedAt) {
-						oldestIdx = i
-					}
-				}
-				_ = s.InvalidateSession(existing[oldestIdx].SessionID)
-				existing = append(existing[:oldestIdx], existing[oldestIdx+1:]...)
-				overflow--
-			}
-		}
 	}
 
 	userSession := &store.UserSession{
@@ -238,18 +224,24 @@ func (s *SecurityService) CreateSession(userID uint, ipAddress, userAgent string
 		ExpiresAt: now.Add(absoluteTimeout),
 		IsActive:  true,
 	}
-	if err := s.store.CreateUserSession(userSession); err != nil {
+	if !deadline.IsZero() && deadline.Before(userSession.ExpiresAt) {
+		userSession.ExpiresAt = deadline
+	}
+	evicted, err := s.store.AdmitUserSession(userSession, sessionPolicy.MaxConcurrentSessions)
+	if err != nil {
 		return "", fmt.Errorf("failed to persist session: %w", err)
+	}
+	for i := range evicted {
+		s.recordSessionRevocation(&evicted[i])
 	}
 
 	auditLog := &store.AuditLog{
-		UserID:     &userID,
-		Action:     "session_created",
-		Resource:   "session",
-		ResourceID: sessionID,
-		IPAddress:  ipAddress,
-		UserAgent:  userAgent,
-		Details:    "New session created",
+		UserID:    &userID,
+		Action:    "session_created",
+		Resource:  "session",
+		IPAddress: ipAddress,
+		UserAgent: userAgent,
+		Details:   `{"result":"success"}`,
 	}
 	_ = s.store.CreateAuditLog(auditLog)
 
@@ -258,6 +250,17 @@ func (s *SecurityService) CreateSession(userID uint, ipAddress, userAgent string
 
 // ValidateSession validates and updates session activity
 func (s *SecurityService) ValidateSession(sessionID string) (*SessionInfo, error) {
+	return s.checkSession(sessionID, true)
+}
+
+// CheckSessionID checks authorization for non-interactive permission polls.
+// A background tab or a long-lived stream must not keep a login alive.
+func (s *SecurityService) CheckSessionID(sessionID string) error {
+	_, err := s.checkSession(sessionID, false)
+	return err
+}
+
+func (s *SecurityService) checkSession(sessionID string, touch bool) (*SessionInfo, error) {
 	userSession, err := s.store.GetUserSession(sessionID)
 	if err != nil || userSession == nil {
 		return nil, errors.New("session not found")
@@ -272,14 +275,18 @@ func (s *SecurityService) ValidateSession(sessionID string) (*SessionInfo, error
 		return nil, errors.New("session has expired")
 	}
 
-	if s.config.Security.Session.IdleTimeout > 0 {
-		idleExpiry := userSession.LastSeen.Add(s.config.Security.Session.IdleTimeout)
+	sessionPolicy := s.config.SecuritySnapshot().Session
+	if sessionPolicy.IdleTimeout > 0 {
+		idleExpiry := userSession.LastSeen.Add(sessionPolicy.IdleTimeout)
 		if now.After(idleExpiry) {
 			_ = s.InvalidateSession(sessionID)
 			return nil, errors.New("session has been idle too long")
 		}
 	}
 
+	if !touch {
+		return toSessionInfo(userSession), nil
+	}
 	userSession.LastSeen = now
 	if err := s.store.UpdateUserSession(userSession); err != nil {
 		return nil, fmt.Errorf("failed to update session activity: %w", err)
@@ -305,18 +312,20 @@ func (s *SecurityService) InvalidateSession(sessionID string) error {
 		return fmt.Errorf("failed to delete session: %w", err)
 	}
 
+	s.recordSessionRevocation(userSession)
+	return nil
+}
+
+func (s *SecurityService) recordSessionRevocation(userSession *store.UserSession) {
 	auditLog := &store.AuditLog{
-		UserID:     &userSession.UserID,
-		Action:     "session_invalidated",
-		Resource:   "session",
-		ResourceID: sessionID,
-		IPAddress:  userSession.IPAddress,
-		UserAgent:  userSession.UserAgent,
-		Details:    "Session invalidated",
+		UserID:    &userSession.UserID,
+		Action:    "session_invalidated",
+		Resource:  "session",
+		IPAddress: userSession.IPAddress,
+		UserAgent: userSession.UserAgent,
+		Details:   `{"result":"success"}`,
 	}
 	_ = s.store.CreateAuditLog(auditLog)
-
-	return nil
 }
 
 // InvalidateAllUserSessions invalidates all sessions for a user
@@ -380,7 +389,7 @@ func (s *SecurityService) RecordSecurityEvent(userID *uint, action, resource, re
 		ResourceID: resourceID,
 		IPAddress:  ipAddress,
 		UserAgent:  userAgent,
-		Details:    details,
+		Details:    auditDetailsJSON(details),
 	}
 
 	return s.store.CreateAuditLog(auditLog)

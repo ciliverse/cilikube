@@ -2,233 +2,111 @@ name: Release Desktop
 
 on:
   push:
-    tags:
-      - 'v*-desktop*'
-      - 'v*.*.*-desktop.*'
+    tags: ['v*.*.*-desktop.*']
+  # Manual runs verify the packages without creating a release.
   workflow_dispatch:
-    inputs:
-      upload_release:
-        description: 'Upload artifacts to a GitHub Release (uses github.ref_name)'
-        required: false
-        default: 'false'
 
 permissions:
-  contents: write
-
-env:
-  # Unsigned builds are intentional for v1 (see desktop design spec).
-  CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+  contents: read
 
 jobs:
-  windows:
-    name: Windows x64
-    runs-on: windows-latest
+  package:
+    name: Package ${{ matrix.target }}
+    timeout-minutes: 45
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-2025, target: win-x64, arch: amd64, task: 'pack:win', suffix: '.exe' }
+          - { os: macos-15, target: mac-arm64, arch: arm64, task: 'pack:mac', suffix: '' }
+          - { os: macos-15-intel, target: mac-x64, arch: amd64, task: 'pack:mac:x64', suffix: '' }
+          - { os: ubuntu-24.04, target: linux-x64, arch: amd64, task: 'pack:linux', suffix: '' }
+    defaults:
+      run:
+        shell: bash
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Setup Go
-        uses: actions/setup-go@v5
+      - uses: actions/checkout@v7
         with:
-          go-version: '1.26.x'
-
-      - name: Setup Node
-        uses: actions/setup-node@v4
+          persist-credentials: false
+      - uses: actions/setup-node@v7
         with:
           node-version: '24'
-
-      - name: Setup pnpm
-        uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v6
         with:
-          version: 10
-
-      - name: Build web
+          package_json_file: desktop/package.json
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Check version, release tag and native architecture
+        run: |
+          node scripts/version.mjs
+          if [[ $GITHUB_EVENT_NAME == push ]]; then
+            tag="v$(cat VERSION)-desktop."
+            [[ "$GITHUB_REF_NAME" == "$tag"* && "${GITHUB_REF_NAME#"$tag"}" =~ ^[1-9][0-9]*$ ]]
+          fi
+          test "$(go env GOARCH)" = '${{ matrix.arch }}'
+          test "$(go env CGO_ENABLED)" = 1
+      - name: Build the production console
         run: |
           pnpm --dir web install --frozen-lockfile
           pnpm --dir web build
-
-      - name: Build Go sidecar (CGO / sqlite)
-        env:
-          CGO_ENABLED: '1'
-        run: |
-          New-Item -ItemType Directory -Force -Path build/desktop | Out-Null
-          go build -ldflags "-w -s" -o build/desktop/cilikube.exe ./cmd/server
-
-      - name: Install desktop deps
-        run: pnpm --dir desktop install
-
-      - name: Stage sidecar resources
-        run: node desktop/scripts/prepare-sidecar.mjs
-        env:
-          SIDECAR_BIN: ${{ github.workspace }}\build\desktop\cilikube.exe
-          WEB_DIST: ${{ github.workspace }}\web\dist
-          REPO_ROOT: ${{ github.workspace }}
-
-      - name: Package Electron (Windows)
-        run: pnpm --dir desktop pack:win
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Upload workflow artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: cilikube-desktop-windows-x64
-          path: |
-            desktop/release/*.exe
-            desktop/release/*.yml
-          if-no-files-found: error
-
-      - name: Publish GitHub Release assets
-        if: startsWith(github.ref, 'refs/tags/')
-        uses: softprops/action-gh-release@v2
-        with:
-          files: |
-            desktop/release/CiliKube-*-win-*.exe
-          generate_release_notes: true
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
-  macos:
-    name: macOS arm64
-    runs-on: macos-latest
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Setup Go
-        uses: actions/setup-go@v5
-        with:
-          go-version: '1.26.x'
-
-      - name: Setup Node
-        uses: actions/setup-node@v4
-        with:
-          node-version: '24'
-
-      - name: Setup pnpm
-        uses: pnpm/action-setup@v4
-        with:
-          version: 10
-
-      - name: Build web
-        run: |
-          pnpm --dir web install --frozen-lockfile
-          pnpm --dir web build
-
-      - name: Build Go sidecar (CGO / sqlite)
-        env:
-          CGO_ENABLED: '1'
+      - name: Build the native SQLite sidecar
         run: |
           mkdir -p build/desktop
-          go build -ldflags "-w -s" -o build/desktop/cilikube ./cmd/server
-
-      - name: Install desktop deps
-        run: pnpm --dir desktop install
-
-      - name: Stage sidecar resources
-        run: node desktop/scripts/prepare-sidecar.mjs
+          pkg=github.com/ciliverse/cilikube
+          flags="-w -s -X $pkg.BuildVersion=$(cat VERSION) -X $pkg.BuildTime=$(date -u +%FT%TZ) -X $pkg.GitCommit=$(git rev-parse HEAD)"
+          go build -trimpath -ldflags "$flags" -o "build/desktop/cilikube${{ matrix.suffix }}" ./cmd/server
+      - name: Stage and test sidecar, SPA and Showcase
+        run: |
+          pnpm --dir desktop install --frozen-lockfile
+          pnpm --dir desktop prepare:resources
+          python tests/integration/check-release.py desktop/resources-staging "$(git rev-parse HEAD)" '${{ matrix.arch }}' --desktop
+      - name: Package Electron
         env:
-          SIDECAR_BIN: ${{ github.workspace }}/build/desktop/cilikube
-          WEB_DIST: ${{ github.workspace }}/web/dist
-          REPO_ROOT: ${{ github.workspace }}
-
-      - name: Package Electron (macOS)
-        run: pnpm --dir desktop pack:mac
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Upload workflow artifacts
-        uses: actions/upload-artifact@v4
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+        run: pnpm --dir desktop ${{ matrix.task }}
+      - uses: actions/upload-artifact@v7
         with:
-          name: cilikube-desktop-macos-arm64
-          path: |
-            desktop/release/*.dmg
-            desktop/release/*.zip
-            desktop/release/*.yml
+          name: desktop-${{ matrix.target }}
           if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+          path: |
+            desktop/release/CiliKube-*.exe
+            desktop/release/CiliKube-*.dmg
+            desktop/release/CiliKube-*.AppImage
 
-      - name: Publish GitHub Release assets
-        if: startsWith(github.ref, 'refs/tags/')
-        uses: softprops/action-gh-release@v2
-        with:
-          files: |
-            desktop/release/CiliKube-*-mac-*.dmg
-          generate_release_notes: true
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
-  linux:
-    name: Linux x64
-    runs-on: ubuntu-latest
+  publish:
+    if: github.event_name == 'push'
+    needs: package
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Setup Go
-        uses: actions/setup-go@v5
+      - uses: actions/checkout@v7
         with:
-          go-version: '1.26.x'
-
-      - name: Setup Node
-        uses: actions/setup-node@v4
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
         with:
-          node-version: '24'
-
-      - name: Setup pnpm
-        uses: pnpm/action-setup@v4
-        with:
-          version: 10
-
-      - name: Install Linux packaging deps
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            libgtk-3-0 libnotify4 libnss3 libxss1 libxtst6 \
-            xdg-utils libatspi2.0-0 libuuid1 libsecret-1-0 \
-            rpm fuse libfuse2
-
-      - name: Build web
-        run: |
-          pnpm --dir web install --frozen-lockfile
-          pnpm --dir web build
-
-      - name: Build Go sidecar (CGO / sqlite)
-        env:
-          CGO_ENABLED: '1'
-        run: |
-          mkdir -p build/desktop
-          go build -ldflags "-w -s" -o build/desktop/cilikube ./cmd/server
-
-      - name: Install desktop deps
-        run: pnpm --dir desktop install
-
-      - name: Stage sidecar resources
-        run: node desktop/scripts/prepare-sidecar.mjs
-        env:
-          SIDECAR_BIN: ${{ github.workspace }}/build/desktop/cilikube
-          WEB_DIST: ${{ github.workspace }}/web/dist
-          REPO_ROOT: ${{ github.workspace }}
-
-      - name: Package Electron (Linux AppImage)
-        run: pnpm --dir desktop pack:linux
+          pattern: desktop-*
+          path: packages
+          merge-multiple: true
+      - name: Check the complete set and publish together
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Upload workflow artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: cilikube-desktop-linux-x64
-          path: |
-            desktop/release/*.AppImage
-            desktop/release/*.yml
-          if-no-files-found: error
-
-      - name: Publish GitHub Release assets
-        if: startsWith(github.ref, 'refs/tags/')
-        uses: softprops/action-gh-release@v2
-        with:
-          files: |
-            desktop/release/CiliKube-*-linux-*.AppImage
-          generate_release_notes: true
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          version=$(cat VERSION)
+          cd packages
+          for suffix in win-x64-{setup,portable}.exe mac-{arm64,x64}.dmg linux-x86_64.AppImage; do
+            test -s "CiliKube-$version-$suffix"
+          done
+          test "$(find . -type f | wc -l)" -eq 5
+          sha256sum CiliKube-* > SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --latest=false \
+            --title "CiliKube Desktop $version (${GITHUB_REF_NAME##*.})" \
+            --notes "Windows x64 (setup and portable), macOS (Apple Silicon and Intel), and Linux x64. Verify SHA256SUMS before opening these unsigned packages. See the [desktop guide](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/desktop/README.md) and the [server release](https://github.com/$GITHUB_REPOSITORY/releases/tag/v$version)." \
+            CiliKube-* SHA256SUMS

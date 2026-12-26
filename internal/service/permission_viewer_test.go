@@ -45,6 +45,7 @@ func TestViewerAllowsReadDeniesDangerous(t *testing.T) {
 	sub := "user:1"
 
 	allow := []struct{ obj, act string }{
+		{"/api/v1/storage/claims/ns/db", "GET"},
 		{"/api/v1/pods", "GET"},
 		{"/api/v1/namespaces/default/pods", "GET"},
 		{"/api/v1/namespaces/default/pods/nginx", "GET"},
@@ -57,6 +58,8 @@ func TestViewerAllowsReadDeniesDangerous(t *testing.T) {
 		{"/api/v1/configmaps", "GET"},
 		{"/api/v1/ai/status", "GET"},
 		{"/api/v1/ai/chat", "POST"},
+		{"/api/v1/logs/history", "POST"},
+		{"/api/v1/compliance/reports", "GET"},
 		{"/api/v1/ai/mcp", "GET"},
 		{"/api/v1/ai/mcp", "POST"},
 	}
@@ -71,6 +74,7 @@ func TestViewerAllowsReadDeniesDangerous(t *testing.T) {
 	}
 
 	deny := []struct{ obj, act string }{
+		{"/api/v1/storage/claims/ns/db/snapshots", "POST"},
 		{"/api/v1/namespaces/default/pods/nginx/exec", "GET"},
 		{"/api/v1/namespaces/default/pods/nginx/attach", "GET"},
 		{"/api/v1/namespaces/default/pods/nginx/portforward", "GET"},

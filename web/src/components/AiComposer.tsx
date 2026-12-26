@@ -22,6 +22,7 @@ type Props = {
   busy?: boolean
   ready?: boolean
   err?: string
+  hint?: string
   evidence?: AiResourceRef[]
   skills?: AiSkillDef[]
   landing?: boolean
@@ -38,6 +39,7 @@ export function AiComposer({
   busy,
   ready,
   err,
+  hint,
   evidence,
   skills = [],
   landing,
@@ -208,7 +210,8 @@ export function AiComposer({
 
   return (
     <div className={cn('ai-ops-composer-wrap', landing && 'is-landing')}>
-      {err ? <div className="ai-ops-err">{err}</div> : null}
+      {err ? <div role="alert" className="ai-ops-err">{err}</div> : null}
+      {hint && <p role="status" className="mb-2 text-xs leading-relaxed text-text-dim">{hint}</p>}
       {evidence && evidence.length > 0 ? (
         <div className="ai-ops-evidence-strip">
           <span className="ai-ops-evidence-label">{t('ai.clues')}</span>

@@ -1,6 +1,7 @@
-import { apiGet, apiPost, setToken, clearToken } from '@/lib/api'
+import { apiGet, apiPost } from '@/lib/api'
 
 export type UserInfo = {
+  auth_source?: string
   id: number
   username: string
   email?: string
@@ -66,16 +67,19 @@ export function clearOAuthNotice() {
   sessionStorage.removeItem(OAUTH_NOTICE_KEY)
 }
 
+export function supportsPasskeys() {
+  return window.isSecureContext && typeof PublicKeyCredential !== 'undefined' &&
+    typeof PublicKeyCredential.parseCreationOptionsFromJSON === 'function' &&
+    typeof PublicKeyCredential.parseRequestOptionsFromJSON === 'function' &&
+    typeof PublicKeyCredential.prototype.toJSON === 'function'
+}
+
 export async function login(username: string, password: string) {
-  const data = await apiPost<LoginResult>('/api/v1/auth/login', { username, password })
-  if (!data.mfa_required && data.token) setToken(data.token)
-  return data
+  return apiPost<LoginResult>('/api/v1/auth/login', { username, password })
 }
 
 export async function verifyMfa(mfaToken: string, code: string) {
-  const data = await apiPost<LoginResult>('/api/v1/auth/mfa/verify', { mfa_token: mfaToken, code })
-  if (data.token) setToken(data.token)
-  return data
+  return apiPost<LoginResult>('/api/v1/auth/mfa/verify', { mfa_token: mfaToken, code })
 }
 
 export async function register(username: string, email: string, password: string) {
@@ -87,13 +91,11 @@ export async function fetchOAuthProviders() {
 }
 
 export async function completeOAuthLogin(provider: string, code: string, state?: string) {
-  const data = await apiPost<LoginResult>('/api/v1/auth/oauth/callback', {
+  return apiPost<LoginResult>('/api/v1/auth/oauth/callback', {
     provider,
     code,
     state: state || '',
   })
-  setToken(data.token)
-  return data
 }
 
 export async function fetchOAuthAuthURL(provider: string, state = 'cilikube_link') {
@@ -112,11 +114,5 @@ export async function unlinkOAuthAccount(provider: string) {
 }
 
 export async function logout() {
-  try {
-    await apiPost('/api/v1/auth/logout')
-  } catch {
-    // ignore network errors on logout
-  } finally {
-    clearToken()
-  }
+  await apiPost('/api/v1/auth/logout')
 }

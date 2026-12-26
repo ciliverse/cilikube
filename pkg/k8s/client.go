@@ -79,7 +79,8 @@ func resolveKubeconfigPath(kubeconfig string) string {
 	return defaultKubeconfig
 }
 
-func newClientFromConfig(config *rest.Config) (*Client, error) {
+func newClientFromConfig(config *rest.Config) (*Client, error) { return buildClient(config, true) }
+func buildClient(config *rest.Config, warm bool) (*Client, error) {
 	// Create configuration copy to avoid modifying original configuration
 	clientConfig := *config
 
@@ -90,35 +91,11 @@ func newClientFromConfig(config *rest.Config) (*Client, error) {
 		clientConfig.Burst = 100
 	}
 
-	// Try to create client using original configuration
+	// A bad CA or key pair must never turn into a client with TLS verification disabled.
 	clientset, err := kubernetes.NewForConfig(&clientConfig)
 	if err != nil {
-		// If failed, try to skip TLS verification
-		fmt.Printf("warning: failed to create clientset with original config, trying insecure mode: %v\n", err)
-
-		insecureConfig := &rest.Config{
-			Host:    clientConfig.Host,
-			APIPath: clientConfig.APIPath,
-			QPS:     clientConfig.QPS,
-			Burst:   clientConfig.Burst,
-			// Skip TLS verification
-			TLSClientConfig: rest.TLSClientConfig{
-				Insecure: true,
-			},
-			// Preserve authentication information
-			Username:    clientConfig.Username,
-			Password:    clientConfig.Password,
-			BearerToken: clientConfig.BearerToken,
-			Timeout:     clientConfig.Timeout,
-		}
-
-		clientset, err = kubernetes.NewForConfig(insecureConfig)
-		if err != nil {
-			return nil, fmt.Errorf("failed to create Kubernetes clientset even with insecure mode: %w", err)
-		}
-		clientConfig = *insecureConfig
+		return nil, fmt.Errorf("failed to create Kubernetes client: %w", err)
 	}
-
 	dynamicClient, err := dynamic.NewForConfig(&clientConfig)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create dynamic client: %w", err)
@@ -143,6 +120,9 @@ func newClientFromConfig(config *rest.Config) (*Client, error) {
 		Config:          &clientConfig,
 	}
 
+	if !warm {
+		return client, nil
+	}
 	if err := client.initClusterInfo(); err != nil {
 		fmt.Printf("warning: failed to initialize cluster info: %v\n", err)
 	}
@@ -151,6 +131,9 @@ func newClientFromConfig(config *rest.Config) (*Client, error) {
 }
 
 func NewClientFromContent(kubeconfigData []byte) (*Client, error) {
+	return clientFromContent(kubeconfigData, true)
+}
+func clientFromContent(kubeconfigData []byte, warm bool) (*Client, error) {
 	if len(kubeconfigData) == 0 {
 		return nil, fmt.Errorf("kubeconfig content cannot be empty")
 	}
@@ -165,7 +148,7 @@ func NewClientFromContent(kubeconfigData []byte) (*Client, error) {
 		return nil, fmt.Errorf("failed to get REST config from client config: %w", err)
 	}
 
-	return newClientFromConfig(restConfig)
+	return buildClient(restConfig, warm)
 }
 
 func (c *Client) initClusterInfo() error {

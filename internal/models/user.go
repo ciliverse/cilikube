@@ -9,13 +9,14 @@ import (
 
 // User user model
 type User struct {
-	ID            uint           `json:"id" gorm:"primaryKey"`
-	Username      string         `json:"username" gorm:"uniqueIndex;not null;size:50"`
-	Email         string         `json:"email" gorm:"uniqueIndex;not null;size:100"`
-	Password      string         `json:"-" gorm:"not null"`
-	DisplayName   string         `json:"display_name" gorm:"size:100"`
-	AvatarURL     string         `json:"avatar_url" gorm:"size:10000"`
-	Role          string         `json:"role" gorm:"default:user;size:20"`
+	AuthSource         string         `json:"auth_source,omitempty" gorm:"-"`
+	ID                 uint           `json:"id" gorm:"primaryKey"`
+	Username           string         `json:"username" gorm:"uniqueIndex;not null;size:50"`
+	Email              string         `json:"email" gorm:"uniqueIndex;not null;size:100"`
+	Password           string         `json:"-" gorm:"not null"`
+	DisplayName        string         `json:"display_name" gorm:"size:100"`
+	AvatarURL          string         `json:"avatar_url" gorm:"size:10000"`
+	Role               string         `json:"role" gorm:"default:user;size:20"`
 	IsActive           bool           `json:"is_active" gorm:"default:true"`
 	EmailVerified      bool           `json:"email_verified" gorm:"default:false"`
 	MustChangePassword bool           `json:"must_change_password" gorm:"default:false"`
@@ -62,6 +63,7 @@ type UpdateProfileRequest struct {
 }
 
 type UserResponse struct {
+	AuthSource         string     `json:"auth_source,omitempty"`
 	ID                 uint       `json:"id"`
 	Username           string     `json:"username"`
 	Email              string     `json:"email"`
@@ -80,7 +82,7 @@ type LoginResponse struct {
 	ExpiresAt time.Time    `json:"expires_at,omitempty"`
 	User      UserResponse `json:"user"`
 	// MFARequired means the password was accepted and a second factor is still required.
-	MFARequired bool `json:"mfa_required,omitempty"`
+	MFARequired bool   `json:"mfa_required,omitempty"`
 	MFAToken    string `json:"mfa_token,omitempty"`
 	// IsNewUser is true when this login created a new account (e.g. first OAuth sign-in).
 	IsNewUser bool `json:"is_new_user,omitempty"`
@@ -125,6 +127,7 @@ func (u *User) CheckPassword(password string) bool {
 // ToResponse converts to response format
 func (u *User) ToResponse() UserResponse {
 	return UserResponse{
+		AuthSource:         u.AuthSource,
 		ID:                 u.ID,
 		Username:           u.Username,
 		Email:              u.Email,
@@ -166,11 +169,13 @@ type CreateUserResponse struct {
 }
 
 type UpdateUserRequest struct {
-	Email       string   `json:"email" binding:"required,email"`
-	DisplayName string   `json:"display_name" binding:"max=100"`
-	AvatarURL   string   `json:"avatar_url" binding:"max=10000"`
-	IsActive    *bool    `json:"is_active,omitempty"`
-	Roles       []string `json:"roles,omitempty"`
+	Email             string     `json:"email" binding:"required,email"`
+	DisplayName       string     `json:"display_name" binding:"max=100"`
+	AvatarURL         *string    `json:"avatar_url" binding:"omitempty,max=10000"`
+	IsActive          *bool      `json:"is_active,omitempty"`
+	Roles             []string   `json:"roles,omitempty"`
+	ExpectedRoles     []string   `json:"expected_roles,omitempty"`
+	ExpectedUpdatedAt *time.Time `json:"expected_updated_at,omitempty"`
 }
 
 // UpdateAvatarRequest request for updating avatar URL
@@ -188,19 +193,22 @@ type AvatarUploadResponse struct {
 
 // UserProfileResponse detailed user profile response
 type UserProfileResponse struct {
-	ID             uint                `json:"id"`
-	Username       string              `json:"username"`
-	Email          string              `json:"email"`
-	DisplayName    string              `json:"display_name"`
-	AvatarURL      string              `json:"avatar_url"`
-	Role           string              `json:"role"`
-	Roles          []string            `json:"roles"`
-	IsActive       bool                `json:"is_active"`
-	EmailVerified  bool                `json:"email_verified"`
-	LastLogin      *time.Time          `json:"last_login"`
-	CreatedAt      time.Time           `json:"created_at"`
-	UpdatedAt      time.Time           `json:"updated_at"`
-	OAuthProviders []OAuthProviderInfo `json:"oauth_providers,omitempty"`
+	AuthSource      string              `json:"auth_source,omitempty"`
+	AccountReadOnly bool                `json:"account_read_only"`
+	TOTPEnabled     bool                `json:"totp_enabled"`
+	ID              uint                `json:"id"`
+	Username        string              `json:"username"`
+	Email           string              `json:"email"`
+	DisplayName     string              `json:"display_name"`
+	AvatarURL       string              `json:"avatar_url"`
+	Role            string              `json:"role"`
+	Roles           []string            `json:"roles"`
+	IsActive        bool                `json:"is_active"`
+	EmailVerified   bool                `json:"email_verified"`
+	LastLogin       *time.Time          `json:"last_login"`
+	CreatedAt       time.Time           `json:"created_at"`
+	UpdatedAt       time.Time           `json:"updated_at"`
+	OAuthProviders  []OAuthProviderInfo `json:"oauth_providers,omitempty"`
 }
 
 // OAuthProviderInfo basic OAuth provider information for user profile
@@ -214,6 +222,7 @@ type OAuthProviderInfo struct {
 // ToProfileResponse converts to detailed profile response format
 func (u *User) ToProfileResponse() UserProfileResponse {
 	return UserProfileResponse{
+		AuthSource:    u.AuthSource,
 		ID:            u.ID,
 		Username:      u.Username,
 		Email:         u.Email,

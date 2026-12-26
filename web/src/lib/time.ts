@@ -2,7 +2,8 @@
 export function parseResourceTime(value: unknown): number | null {
   if (value == null || value === '') return null
   if (typeof value === 'number' && Number.isFinite(value)) {
-    return value < 1e12 ? value * 1000 : value
+    const ms = value < 1e12 ? value * 1000 : value
+    return Math.abs(ms) <= 8.64e15 ? ms : null
   }
   if (typeof value === 'string') {
     const ms = Date.parse(value)
@@ -16,7 +17,9 @@ export function parseResourceTime(value: unknown): number | null {
       const sec = Number(o.seconds)
       if (!Number.isFinite(sec)) return null
       const nanos = Number(o.nanos || 0)
-      return sec * 1000 + Math.floor(nanos / 1e6)
+      if (!Number.isFinite(nanos) || nanos < 0 || nanos >= 1e9) return null
+      const ms = sec * 1000 + Math.floor(nanos / 1e6)
+      return Math.abs(ms) <= 8.64e15 ? ms : null
     }
   }
   return null
@@ -38,21 +41,22 @@ export function formatAge(value: unknown, now = Date.now()): string {
   return `${Math.floor(day / 365)}y`
 }
 
+const pad = (n: number) => String(n).padStart(2, '0')
+function localMinute(d: Date) {
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
+}
+
 /** Compact absolute time for tables (local): 2026-07-22 20:33 */
 export function formatCreatedAt(value: unknown): string {
   const ms = parseResourceTime(value)
-  if (ms == null || ms <= 0) return '-'
-  const d = new Date(ms)
-  const pad = (n: number) => String(n).padStart(2, '0')
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
+  return ms == null || ms <= 0 ? '-' : localMinute(new Date(ms))
 }
 
 export function formatAbsoluteTime(value: unknown): string {
   const ms = parseResourceTime(value)
-  if (ms == null) return ''
-  try {
-    return new Date(ms).toLocaleString()
-  } catch {
-    return ''
-  }
+  if (ms == null || ms <= 0) return ''
+  const d = new Date(ms)
+  const offset = -d.getTimezoneOffset()
+  const hours = Math.floor(Math.abs(offset) / 60)
+  return `${localMinute(d)}:${pad(d.getSeconds())} UTC${offset < 0 ? '-' : '+'}${pad(hours)}:${pad(Math.abs(offset) % 60)}`
 }

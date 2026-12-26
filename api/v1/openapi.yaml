@@ -4,7 +4,7 @@ info:
   description: |
     CiliKube is an enterprise-grade, open-source Kubernetes multi-cluster management platform.
     This API provides comprehensive Kubernetes resource management capabilities.
-  version: 1.0.0
+  version: 1.8.0
   contact:
     name: CiliKube Team
     email: cilliantech@gmail.com
@@ -24,12 +24,681 @@ security:
 
 components:
   securitySchemes:
+    LifecycleToken:
+      type: http
+      scheme: bearer
+      description: Dedicated lifecycle secret, independent from local console sessions.
     BearerAuth:
       type: http
       scheme: bearer
       bearerFormat: JWT
 
   schemas:
+    DrillInventoryItem:
+      type: object
+      required: [kind, state]
+      properties:
+        kind: { type: string, enum: [Namespace, NetworkPolicy, Pod, PersistentVolumeClaim, PersistentVolume] }
+        name: { type: string }
+        namespace: { type: string }
+        uid: { type: string }
+        state: { type: string, enum: [unrecorded, absent, unknown, changed, terminating, present] }
+    DrillResult:
+      type: object
+      required: [verifiedAt, checksumOK, readWriteOK, appReady, rpoSeconds, rtoSeconds]
+      properties:
+        verifiedAt: { type: string, format: date-time }
+        checksumOK: { type: boolean }
+        readWriteOK: { type: boolean }
+        appReady: { type: boolean }
+        rpoSeconds: { type: integer, minimum: 0 }
+        rtoSeconds: { type: integer, minimum: 0 }
+        rpoMet: { type: boolean }
+        rtoMet: { type: boolean }
+    DrillEvidence:
+      type: object
+      required: [schema, clusterId, namespace, collectedAt, name, uid, state, mode, claim, claimUid, storageClass, velero, backup, backupUid, target, sampleAt, createdAt, rpoLimit, rtoLimit, inventory, unchecked]
+      properties:
+        schema: { type: string, enum: [cilikube.volume-drill.v1] }
+        clusterId: { type: string }
+        namespace: { type: string }
+        collectedAt: { type: string, format: date-time }
+        name: { type: string }
+        uid: { type: string }
+        state: { type: string, enum: [pending, submitted, inspect, failed, missed, passed] }
+        mode: { type: string, enum: [unverified, simulated, reported] }
+        claim: { type: string }
+        claimUid: { type: string }
+        storageClass: { type: string }
+        velero: { type: string }
+        backup: { type: string }
+        backupUid: { type: string }
+        backupCompletedAt: { type: string, format: date-time }
+        uploadUid: { type: string }
+        downloadUid: { type: string }
+        target: { type: string }
+        sampleAt: { type: string, format: date-time }
+        createdAt: { type: string, format: date-time }
+        rpoLimit: { type: integer, minimum: 0 }
+        rtoLimit: { type: integer, minimum: 0 }
+        result: { $ref: '#/components/schemas/DrillResult' }
+        reclaimPolicy: { type: string }
+        inventory: { type: array, items: { $ref: '#/components/schemas/DrillInventoryItem' } }
+        unchecked: { type: array, items: { type: string } }
+
+    RolloutCandidate:
+      type: object
+      required: [planId, clusterId, name, version, environment, pilot]
+      properties:
+        planId: { type: string }
+        clusterId: { type: string }
+        name: { type: string }
+        version: { type: string }
+        environment: { type: string }
+        pilot: { type: boolean }
+    RolloutInventory:
+      type: object
+      required: [simulation, excluded, candidates]
+      properties:
+        simulation: { type: boolean }
+        excluded: { type: integer }
+        candidates: { type: array, items: { $ref: '#/components/schemas/RolloutCandidate' } }
+    RolloutInput:
+      type: object
+      required: [name, targetVersion, simulation, batches]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 80 }
+        targetVersion: { type: string }
+        simulation: { type: boolean }
+        scenario: { type: string, enum: ['', success, preflight, upgrade, health] }
+        batches: { type: array, minItems: 2, maxItems: 12, items: { type: array, minItems: 1, maxItems: 24, uniqueItems: true, items: { type: string } } }
+        minScore: { type: integer, minimum: 80, maximum: 100, default: 90 }
+        minCoverage: { type: integer, minimum: 70, maximum: 100, default: 80 }
+        stableSeconds: { type: integer, minimum: 30, maximum: 900, default: 60 }
+    RolloutGate:
+      type: object
+      required: [at, phase, version, score, coverage, nodes, samples, blocked, unknown, warnings]
+      properties:
+        at: { type: string, format: date-time }
+        phase: { type: string }
+        version: { type: string }
+        score: { type: integer }
+        coverage: { type: integer }
+        nodes: { type: integer }
+        samples: { type: integer }
+        backupAt: { type: string, format: date-time }
+        blocked: { type: array, nullable: true, items: { type: string } }
+        unknown: { type: array, nullable: true, items: { type: string } }
+        warnings: { type: array, nullable: true, items: { type: string } }
+    RolloutTarget:
+      type: object
+      required: [planId, clusterId, name, version, environment, batch, status, attempts, dispatched, upgraded]
+      properties:
+        planId: { type: string }
+        clusterId: { type: string }
+        name: { type: string }
+        version: { type: string }
+        environment: { type: string }
+        batch: { type: integer }
+        status: { type: string }
+        attempts: { type: integer }
+        dispatched: { type: boolean }
+        upgraded: { type: boolean }
+        systemUid: { type: string }
+        preflight: { $ref: '#/components/schemas/RolloutGate' }
+        health: { $ref: '#/components/schemas/RolloutGate' }
+    UpgradeRollout:
+      type: object
+      required: [id, name, targetVersion, simulation, scenario, minScore, minCoverage, stableSeconds, targets, batch, batches, status, reason, revision, pauseRequested, createdBy, updatedBy, createdAt, updatedAt]
+      properties:
+        id: { type: string }
+        name: { type: string, minLength: 1, maxLength: 80 }
+        targetVersion: { type: string }
+        simulation: { type: boolean }
+        scenario: { type: string }
+        minScore: { type: integer, minimum: 80, maximum: 100, default: 90 }
+        minCoverage: { type: integer, minimum: 70, maximum: 100, default: 80 }
+        stableSeconds: { type: integer, minimum: 30, maximum: 900, default: 60 }
+        targets: { type: array, items: { $ref: '#/components/schemas/RolloutTarget' } }
+        batch: { type: integer }
+        batches: { type: integer }
+        status: { type: string, enum: [draft, running, paused, review, succeeded, cancelled] }
+        reason: { type: string }
+        revision: { type: integer }
+        pauseRequested: { type: boolean }
+        createdBy: { type: integer }
+        updatedBy: { type: integer }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+    RolloutEvent:
+      type: object
+      required: [id, at, actor, batch, kind]
+      properties:
+        id: { type: integer }
+        at: { type: string, format: date-time }
+        actor: { type: integer }
+        batch: { type: integer }
+        planId: { type: string }
+        kind: { type: string }
+        gate: { $ref: '#/components/schemas/RolloutGate' }
+    RolloutDetail:
+      type: object
+      required: [rollout, events, more]
+      properties:
+        rollout: { $ref: '#/components/schemas/UpgradeRollout' }
+        events: { type: array, items: { $ref: '#/components/schemas/RolloutEvent' } }
+        more: { type: boolean }
+    RolloutAction:
+      type: object
+      required: [revision, operation, simulation]
+      properties:
+        revision: { type: integer }
+        operation: { type: string, enum: [start, pause, resume, retry, advance, cancel] }
+        simulation: { type: boolean }
+        confirmation: { type: string }
+        acknowledge: { type: boolean }
+    RolloutAccepted:
+      type: object
+      required: [accepted]
+      properties:
+        accepted: { type: boolean }
+
+    PluginManifest:
+      type: object
+      required: [id, name, title, titleZh, entry, version, minVersion, maxVersionExclusive, minRole, permissions, resources, digest, legacy]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        title: { type: string }
+        titleZh: { type: string }
+        entry: { type: string }
+        version: { type: string }
+        minVersion: { type: string }
+        maxVersionExclusive: { type: string }
+        minRole: { type: string }
+        permissions: { type: array, items: { type: string } }
+        resources: { type: array, items: { type: string } }
+        digest: { type: string }
+        legacy: { type: boolean }
+        enabled: { type: boolean }
+    PluginReport:
+      type: object
+      required: [id, name, title, titleZh, entry, version, minVersion, maxVersionExclusive, minRole, permissions, resources, digest, legacy, active, problem, needsReview, revision]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        title: { type: string }
+        titleZh: { type: string }
+        entry: { type: string }
+        version: { type: string }
+        minVersion: { type: string }
+        maxVersionExclusive: { type: string }
+        minRole: { type: string }
+        permissions: { type: array, items: { type: string } }
+        resources: { type: array, items: { type: string } }
+        digest: { type: string }
+        legacy: { type: boolean }
+        enabled: { type: boolean }
+        active: { type: boolean }
+        problem: { type: string }
+        needsReview: { type: boolean }
+        revision: { type: integer }
+        updatedAt: { type: string, format: date-time }
+        updatedBy: { type: integer }
+    PluginCatalog:
+      type: object
+      required: [hostVersion, persistent, items]
+      properties:
+        hostVersion: { type: string }
+        persistent: { type: boolean }
+        items: { type: array, items: { $ref: '#/components/schemas/PluginReport' } }
+    PluginSwitch:
+      type: object
+      required: [digest, revision, enabled]
+      properties:
+        digest: { type: string, minLength: 64, maxLength: 64 }
+        revision: { type: integer, minimum: 0 }
+        enabled: { type: boolean }
+    PluginEntry:
+      type: object
+      required: [html]
+      properties:
+        html: { type: string }
+
+    OIDCInfo:
+      type: object
+      required: [enabled, name]
+      properties:
+        enabled: { type: boolean }
+        name: { type: string }
+    OIDCAuthorize:
+      type: object
+      required: [url]
+      properties:
+        url: { type: string, format: uri }
+    OIDCCallback:
+      type: object
+      required: [code, state]
+      properties:
+        code: { type: string, minLength: 1, maxLength: 8192, writeOnly: true }
+        state: { type: string, minLength: 43, maxLength: 43, writeOnly: true }
+        iss: { type: string }
+    OIDCLifecycle:
+      type: object
+      required: [iss, sub]
+      properties:
+        iss: { type: string }
+        sub: { type: string, maxLength: 255, writeOnly: true }
+    OIDCMapping:
+      type: object
+      required: [group, role, projectId]
+      properties:
+        group: { type: string, maxLength: 256, minLength: 1 }
+        role: { type: string, enum: [viewer, editor] }
+        projectId: { type: string, description: "Use an empty string for no project access." }
+    OIDCSettings:
+      type: object
+      required: [enabled, configured, name, issuer, clientId, redirectUrl, groupsClaim, sessionMinutes, revision, accounts, sessions, rules]
+      properties:
+        enabled: { type: boolean }
+        configured: { type: boolean }
+        name: { type: string }
+        issuer: { type: string }
+        clientId: { type: string }
+        redirectUrl: { type: string }
+        groupsClaim: { type: string }
+        sessionMinutes: { type: integer }
+        revision: { type: integer }
+        accounts: { type: integer }
+        sessions: { type: integer }
+        rules: { type: array, items: { $ref: '#/components/schemas/OIDCMapping' } }
+    OIDCReplace:
+      type: object
+      required: [revision, revoke, rules]
+      properties:
+        revision: { type: integer }
+        revoke: { type: boolean, enum: [true] }
+        rules: { type: array, maxItems: 100, items: { $ref: '#/components/schemas/OIDCMapping' } }
+    OIDCCheck:
+      type: object
+      required: [discovered]
+      properties:
+        discovered: { type: boolean }
+    OIDCAccepted:
+      type: object
+      required: [accepted]
+      properties:
+        accepted: { type: boolean }
+
+    ProjectTotals:
+      type: object
+      description: Observed usage or the sum of assigned quotas. Each dimension may be zero. Check samples for missing usage data.
+      required: [cpuMilli, memoryMi, storageGi, pods]
+      properties:
+        cpuMilli: { type: integer, format: int64, minimum: 0 }
+        memoryMi: { type: integer, format: int64, minimum: 0 }
+        storageGi: { type: integer, format: int64, minimum: 0 }
+        pods: { type: integer, format: int64, minimum: 0 }
+    ProjectBudget:
+      type: object
+      required: [cpuMilli, memoryMi, storageGi, pods]
+      properties:
+        cpuMilli: { type: integer, minimum: 1, maximum: 1000000000 }
+        memoryMi: { type: integer, minimum: 1, maximum: 1000000000 }
+        storageGi: { type: integer, minimum: 0, maximum: 1000000000 }
+        pods: { type: integer, minimum: 1, maximum: 1000000 }
+    ProjectInput:
+      type: object
+      required: [name, teamId, budget]
+      properties:
+        name: { type: string }
+        teamId: { type: string }
+        budget: { $ref: '#/components/schemas/ProjectBudget' }
+        revision: { type: integer }
+    Project:
+      type: object
+      required: [id, name, teamId, budget, revision]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        teamId: { type: string }
+        budget: { $ref: '#/components/schemas/ProjectBudget' }
+        revision: { type: integer }
+    ProjectSummary:
+      type: object
+      required: [id, name, teamId, budget, revision, teamName, role, allocated, namespaceCount, pending]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        teamId: { type: string }
+        budget: { $ref: '#/components/schemas/ProjectBudget' }
+        revision: { type: integer }
+        teamName: { type: string }
+        role: { type: string }
+        allocated: { $ref: '#/components/schemas/ProjectTotals' }
+        namespaceCount: { type: integer }
+        pending: { type: integer }
+    ProjectMemberInput:
+      type: object
+      required: [username, role]
+      properties:
+        username: { type: string }
+        role: { type: string, enum: [viewer, editor] }
+    ProjectMember:
+      type: object
+      required: [username, role, userId, source]
+      properties:
+        username: { type: string }
+        role: { type: string, enum: [viewer, editor] }
+        userId: { type: integer }
+        source: { type: string }
+    TeamInput:
+      type: object
+      required: [name]
+      properties:
+        name: { type: string }
+    ProjectTeam:
+      type: object
+      required: [id, name, createdAt]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        createdAt: { type: string, format: date-time }
+        members: { type: array, items: { $ref: '#/components/schemas/ProjectMember' } }
+    ProjectAllocationInput:
+      type: object
+      required: [clusterId, namespace, allocation, adopt]
+      properties:
+        clusterId: { type: string }
+        namespace: { type: string }
+        allocation: { $ref: '#/components/schemas/ProjectBudget' }
+        adopt: { type: boolean }
+    ProjectAllocationPlan:
+      type: object
+      required: [clusterId, namespace, allocation, adopt, projectId, revision, quota, limitRange]
+      properties:
+        clusterId: { type: string }
+        namespace: { type: string }
+        allocation: { $ref: '#/components/schemas/ProjectBudget' }
+        adopt: { type: boolean }
+        projectId: { type: string }
+        revision: { type: integer }
+        quota: { type: object }
+        limitRange: { type: object }
+        namespaceUid: { type: string }
+        resourceVersion: { type: string }
+    ProjectAllocationPreview:
+      type: object
+      required: [plan, ticket, expiresAt]
+      properties:
+        plan: { $ref: '#/components/schemas/ProjectAllocationPlan' }
+        ticket: { type: string }
+        expiresAt: { type: string, format: date-time }
+    ProjectConfirmation:
+      type: object
+      required: [clusterId, ticket]
+      properties:
+        clusterId: { type: string }
+        ticket: { type: string }
+    ProjectReconciliation:
+      type: object
+      required: [namespace, release]
+      properties:
+        namespace: { type: string }
+        release: { type: boolean }
+        retry: { type: boolean, default: false, description: "Complete missing policies after an interruption. Cannot be combined with release." }
+    ProjectAllocation:
+      type: object
+      required: [id, projectId, clusterId, namespace, namespaceUid, quotaUid, limitUid, allocation, adopted, state, createdBy, createdAt, updatedAt]
+      properties:
+        id: { type: string }
+        projectId: { type: string }
+        clusterId: { type: string }
+        namespace: { type: string }
+        namespaceUid: { type: string }
+        quotaUid: { type: string }
+        limitUid: { type: string }
+        allocation: { $ref: '#/components/schemas/ProjectBudget' }
+        adopted: { type: boolean }
+        state: { type: string }
+        health: { type: string }
+        used: { $ref: '#/components/schemas/ProjectTotals' }
+        createdBy: { type: integer }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+    ProjectDetail:
+      type: object
+      required: [id, name, teamId, budget, revision, teamName, role, allocated, namespaceCount, pending, samples, observed, collectedAt, namespaces]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        teamId: { type: string }
+        budget: { $ref: '#/components/schemas/ProjectBudget' }
+        revision: { type: integer }
+        teamName: { type: string }
+        role: { type: string }
+        allocated: { $ref: '#/components/schemas/ProjectTotals' }
+        namespaceCount: { type: integer }
+        pending: { type: integer }
+        samples: { type: integer }
+        observed: { $ref: '#/components/schemas/ProjectTotals' }
+        collectedAt: { type: string, format: date-time }
+        members: { type: array, items: { $ref: '#/components/schemas/ProjectMember' } }
+        namespaces: { type: array, items: { $ref: '#/components/schemas/ProjectAllocation' } }
+
+    Availability:
+      type: object
+      required: [enabled, database, instance, collectedAt, consistent, replicas, leases, heartbeatSeconds, ttlSeconds, leaseSeconds, clusterVersion, policyVersion]
+      properties:
+        enabled: { type: boolean }
+        database: { type: string }
+        instance: { type: string }
+        collectedAt: { type: string, format: date-time }
+        consistent: { type: boolean }
+        heartbeatSeconds: { type: integer }
+        ttlSeconds: { type: integer }
+        leaseSeconds: { type: integer }
+        clusterVersion: { type: integer, format: int64 }
+        policyVersion: { type: integer, format: int64 }
+        replicas:
+          type: array
+          items:
+            type: object
+            required: [id, version, startedAt, seenAt, clusterVersion, policyVersion]
+            properties:
+              id: { type: string }
+              version: { type: string }
+              startedAt: { type: string, format: date-time }
+              seenAt: { type: string, format: date-time }
+              clusterVersion: { type: integer, format: int64 }
+              policyVersion: { type: integer, format: int64 }
+        leases:
+          type: array
+          items:
+            type: object
+            required: [name, owner, cancelRequested, expiresAt]
+            properties:
+              name: { type: string }
+              owner: { type: string }
+              reference: { type: string }
+              cancelRequested: { type: boolean }
+              expiresAt: { type: string, format: date-time }
+
+    VolumeSample:
+      type: object
+      additionalProperties: false
+      required: [sampleAt, sha256, readWrite]
+      properties:
+        sampleAt: { type: string, format: date-time }
+        sha256: { type: string, pattern: '^[A-Fa-f0-9]{64}$' }
+        readWrite: { type: boolean }
+
+    VolumeDrill:
+      type: object
+      additionalProperties: false
+      required: [action, source, location]
+      description: Source is a labelled PVC for backup or a managed Backup for restore. Supply sample only for backup. Restore requires a previously unused target and both time objectives in seconds.
+      properties:
+        action: { type: string, enum: [backup, restore] }
+        source: { $ref: '#/components/schemas/StorageObjectVersion' }
+        location: { $ref: '#/components/schemas/StorageObjectVersion' }
+        sample: { $ref: '#/components/schemas/VolumeSample' }
+        target: { type: string, pattern: '^ck-drill-[a-z0-9-]*[a-z0-9]$', maxLength: 63 }
+        rpo: { type: integer, minimum: 1, maximum: 31536000 }
+        rto: { type: integer, minimum: 1, maximum: 31536000 }
+
+    VolumeVerification:
+      type: object
+      required: [pod, sample, simulated]
+      additionalProperties: false
+      properties:
+        pod: { type: string, maxLength: 253 }
+        sample: { $ref: '#/components/schemas/VolumeSample' }
+        simulated: { type: boolean }
+
+    VolumeOperation:
+      type: object
+      required: [id, clusterId, namespace, claim, claimUid, state, action, createdAt, sampleAt]
+      properties:
+        id: { type: string }
+        clusterId: { type: string }
+        namespace: { type: string }
+        claim: { type: string }
+        claimUid: { type: string }
+        uid: { type: string }
+        action: { type: string, enum: [backup, restore] }
+        velero: { type: string }
+        actor: { type: integer }
+        storageClass: { type: string }
+        location: { type: string }
+        backup: { type: string }
+        backupUid: { type: string }
+        target: { type: string }
+        targetUid: { type: string }
+        restoredUid: { type: string }
+        phase: { type: string }
+        download: { type: string }
+        rpoLimit: { type: integer }
+        rtoLimit: { type: integer }
+        verifiedBy: { type: integer }
+        state: { type: string, enum: [pending, submitted, inspect, failed, missed, passed] }
+        createdAt: { type: string, format: date-time }
+        sampleAt: { type: string, format: date-time }
+        verifiedAt: { type: string, format: date-time }
+        simulated: { type: boolean }
+        appReady: { type: boolean }
+        readWriteOK: { type: boolean }
+        checksumOK: { type: boolean }
+        rpoSeconds: { type: integer }
+        rtoSeconds: { type: integer }
+
+    VolumeReport:
+      type: object
+      required: [clusterId, namespace, collectedAt, sources, full, canManage, locations, claims, snapshots, points, runs]
+      properties:
+        clusterId: { type: string }
+        namespace: { type: string }
+        collectedAt: { type: string, format: date-time }
+        sources: { $ref: '#/components/schemas/ReportSources' }
+        full: { type: boolean }
+        canManage: { type: boolean }
+        locations: { type: array, items: { $ref: '#/components/schemas/StorageObjectVersion' } }
+        claims: { type: array, items: { $ref: '#/components/schemas/StorageObjectVersion' } }
+        snapshots: { type: array, items: { type: object } }
+        points: { type: array, items: { $ref: '#/components/schemas/StorageObjectVersion' } }
+        runs: { type: array, items: { $ref: '#/components/schemas/VolumeOperation' } }
+
+    DrillPreview:
+      type: object
+      required: [clusterId, plan, ticket, expiresAt, dryRun]
+      properties:
+        clusterId: { type: string }
+        plan: { type: object }
+        ticket: { type: string, format: uuid }
+        expiresAt: { type: string, format: date-time }
+        dryRun: { type: boolean }
+
+    AccountFields:
+      type: object
+      required: [id, username, email, display_name, avatar_url, is_active, email_verified, created_at, updated_at, last_login]
+      properties:
+        id: { type: integer, minimum: 1 }
+        username: { type: string }
+        email: { type: string }
+        display_name: { type: string }
+        avatar_url: { type: string }
+        is_active: { type: boolean }
+        email_verified: { type: boolean }
+        last_login: { type: string, format: date-time, nullable: true }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+    AccountDirectory:
+      type: object
+      required: [data, filters, pagination]
+      properties:
+        data:
+          type: array
+          items:
+            allOf:
+              - $ref: '#/components/schemas/AccountFields'
+              - type: object
+                required: [auth_source, roles]
+                properties:
+                  auth_source: { type: string }
+                  roles: { type: array, items: { type: string } }
+        pagination:
+          type: object
+          required: [page, page_size, total, total_pages]
+          properties:
+            page: { type: integer, minimum: 1 }
+            page_size: { type: integer, minimum: 1, maximum: 100 }
+            total: { type: integer, minimum: 0 }
+            total_pages: { type: integer, minimum: 0 }
+        filters:
+          type: object
+          required: [search, status]
+          properties:
+            search: { type: string }
+            status: { type: string, enum: ['', all, active, inactive] }
+    AccountCreate:
+      type: object
+      required: [username, email, password, confirmPassword]
+      properties:
+        username: { type: string, minLength: 3, maxLength: 50 }
+        email: { type: string, format: email }
+        password: { type: string, writeOnly: true, minLength: 6, description: The configured password policy also applies. }
+        confirmPassword: { type: string, writeOnly: true, minLength: 6 }
+        display_name: { type: string, maxLength: 100 }
+        roles: { type: string, default: viewer, description: Comma-separated non-admin role names. }
+    AccountEdit:
+      type: object
+      required: [email]
+      properties:
+        email: { type: string, format: email }
+        display_name: { type: string, maxLength: 100 }
+        avatar_url: { type: string, maxLength: 10000, description: Omit to keep the current avatar. }
+        is_active: { type: boolean }
+        roles:
+          type: array
+          uniqueItems: true
+          description: A non-empty list replaces local roles. Omit for a profile-only update.
+          items: { type: string }
+        expected_roles:
+          type: array
+          uniqueItems: true
+          description: The complete role list seen before editing. Compared as a set when replacing roles.
+          items: { type: string }
+        expected_updated_at:
+          type: string
+          format: date-time
+          description: Copy the directory timestamp verbatim when replacing roles to reject stale profile edits.
+    RoleMembership:
+      type: object
+      required: [user_id, role_id]
+      properties:
+        user_id: { type: integer, minimum: 1 }
+        role_id: { type: integer, minimum: 1 }
+
     Error:
       type: object
       properties:
@@ -53,10 +722,182 @@ components:
           type: string
           example: "success"
         data:
-          type: object
+          description: Each operation defines the shape of its result.
       required:
         - code
         - message
+
+    ResourcePage:
+      type: object
+      description: One page of authorized resources. A page may be empty and still have a continuation token.
+      required: [items, metadata]
+      properties:
+        metadata:
+          type: object
+          properties:
+            resourceVersion: { type: string }
+            continue: { type: string }
+            remainingItemCount:
+              type: integer
+              format: int64
+              minimum: 0
+              description: Omitted for name, UID or namespace authorization filtering.
+        items:
+          type: array
+          items:
+            type: object
+            required: [metadata]
+            description: A Kubernetes object in page view. Names view returns only metadata.name and metadata.namespace.
+            properties:
+              metadata:
+                type: object
+                required: [name]
+                properties:
+                  name: { type: string }
+                  namespace: { type: string }
+                  uid: { type: string }
+        budgets:
+          type: object
+          description: Optional per-Pod budgets keyed by namespace/name. CPU uses millicores and memory uses bytes.
+          additionalProperties:
+            type: object
+            required: [cpuRequest, cpuLimit, memoryRequest, memoryLimit]
+            properties:
+              cpuRequest: { type: integer, format: int64 }
+              cpuLimit: { type: integer, format: int64 }
+              memoryRequest: { type: integer, format: int64 }
+              memoryLimit: { type: integer, format: int64 }
+    NamespacedCollection:
+      type: string
+      enum:
+        - pods
+        - deployments
+        - statefulsets
+        - daemonsets
+        - jobs
+        - cronjobs
+        - horizontalpodautoscalers
+        - poddisruptionbudgets
+        - services
+        - ingresses
+        - gateways
+        - httproutes
+        - networkpolicies
+        - configmaps
+        - secrets
+        - serviceaccounts
+        - resourcequotas
+        - limitranges
+        - persistentvolumeclaims
+        - roles
+        - rolebindings
+        - replicasets
+        - replicationcontrollers
+        - podtemplates
+        - endpoints
+        - endpointslices
+        - leases
+    ClusterCollection:
+      type: string
+      enum:
+        - gatewayclasses
+        - persistentvolumes
+        - storageclasses
+        - clusterroles
+        - clusterrolebindings
+        - nodes
+        - namespaces
+        - ingressclasses
+        - servicecidrs
+        - priorityclasses
+        - runtimeclasses
+        - mutatingwebhookconfigurations
+        - validatingwebhookconfigurations
+        - volumeattachments
+        - csidrivers
+        - csinodes
+
+    InvestigationTarget:
+      type: object
+      required: [kind, namespace, name]
+      properties:
+        kind: { type: string, enum: [Deployment, Pod] }
+        namespace:
+          type: string
+          maxLength: 63
+          pattern: '^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$'
+        name:
+          type: string
+          maxLength: 253
+          pattern: '^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*$'
+        uid:
+          type: string
+          pattern: '^[a-zA-Z0-9._-]{1,128}$'
+          description: Pin the observed object. If omitted, the server resolves the current UID by name.
+
+    InvestigationFinding:
+      type: object
+      description: A read-only observation. An empty or incomplete sample cannot establish health.
+      required: [id, source, state, target, at, summary]
+      properties:
+        id: { type: string, pattern: '^E[1-6]$' }
+        source: { type: string, enum: [status, pods, events, logs] }
+        state: { type: string, enum: [ok, warning, empty, partial, unavailable, changed] }
+        incomplete:
+          type: boolean
+          default: false
+          description: The sample reached a limit, has more pages or lacks usable timestamps. An observed warning keeps its warning state and citation.
+        target: { $ref: '#/components/schemas/InvestigationTarget' }
+        at: { type: string, format: date-time, description: Observation time or sampling reference time in UTC. }
+        from: { type: string, format: date-time, description: Start of the 30-minute window for events or logs. }
+        summary: { type: string }
+        container: { type: string, description: Name of the sampled container. }
+        previous: { type: boolean, default: false, description: The sample used the previous container instance. }
+
+    InvestigationReport:
+      type: object
+      description: JSON data of the investigation SSE event. Evidence numbers are local to this report.
+      required: [clusterId, target, findings]
+      properties:
+        clusterId: { type: string, minLength: 1 }
+        target: { $ref: '#/components/schemas/InvestigationTarget' }
+        version: { type: string, description: Kubernetes resourceVersion at observation time if the target was verified. }
+        findings:
+          type: array
+          minItems: 1
+          maxItems: 6
+          items: { $ref: '#/components/schemas/InvestigationFinding' }
+        reviewHistory:
+          type: boolean
+          default: false
+          description: The console may offer a read-only comparison of retained Deployment revisions. No change is submitted.
+        gitOps:
+          type: string
+          description: Argo CD application name or an asterisk if the marker could not be resolved.
+
+    ChatRequest:
+      type: object
+      required: [messages]
+      properties:
+        messages:
+          type: array
+          minItems: 1
+          maxItems: 40
+          items:
+            type: object
+            required: [role, content]
+            properties:
+              role: { type: string, enum: [user, assistant] }
+              content: { type: string, description: The server retains up to 8000 bytes of each message. }
+        language: { type: string, example: zh }
+        skill_id: { type: string }
+        namespace:
+          type: string
+          description: Required and equal to the target namespace for investigations. A preference for ordinary chat.
+        investigate: { $ref: '#/components/schemas/InvestigationTarget' }
+      anyOf:
+        - not: { required: [investigate] }
+        - required: [investigate, namespace]
 
     LoginRequest:
       type: object
@@ -72,20 +913,63 @@ components:
         - password
 
     LoginResponse:
+      oneOf:
+        - $ref: '#/components/schemas/SignedIn'
+        - $ref: '#/components/schemas/SecondFactorRequired'
+
+    SignedIn:
       type: object
+      required: [token, user, expires_at]
       properties:
-        token:
-          type: string
-          example: "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9..."
-        user:
-          $ref: '#/components/schemas/User'
-      required:
-        - token
-        - user
+        token: { type: string, minLength: 1 }
+        expires_at: { type: string, format: date-time }
+        user: { $ref: '#/components/schemas/User' }
+      not: { required: [mfa_token] }
+
+    SecondFactorRequired:
+      type: object
+      description: No session has been issued. Send the single-use token and a fresh code to /auth/mfa/verify within five minutes. HA replicas share encrypted challenges.
+      required: [mfa_required, mfa_token, user]
+      properties:
+        mfa_required: { type: boolean, enum: [true] }
+        mfa_token: { type: string, minLength: 1 }
+        user: { $ref: '#/components/schemas/User' }
+      not: { required: [token] }
+
+    AuthenticatorCode:
+      type: object
+      required: [code]
+      properties:
+        code: { type: string, pattern: '^[0-9]{6}$', writeOnly: true }
+
+    AccountProfile:
+      allOf:
+        - $ref: '#/components/schemas/User'
+        - type: object
+          required: [id, username, roles, totp_enabled, account_read_only]
+          properties:
+            roles: { type: array, items: { type: string } }
+            display_name: { type: string }
+            last_login: { type: string, format: date-time, nullable: true }
+            totp_enabled: { type: boolean }
+            account_read_only: { type: boolean, description: Shared showcase account settings are read-only. }
+
+    PasskeyChallenge:
+      type: object
+      required: [session_id, options]
+      properties:
+        session_id: { type: string, minLength: 1, description: Single-use WebAuthn request ID. }
+        options:
+          type: object
+          required: [publicKey]
+          properties:
+            publicKey: { type: object, description: WebAuthn JSON options for registration or sign-in. }
 
     User:
       type: object
       properties:
+        auth_source: { type: string, description: "OIDC accounts use oidc. Local accounts may omit this field." }
+        must_change_password: { type: boolean }
         id:
           type: integer
           example: 1
@@ -231,13 +1115,2388 @@ components:
         - nodes
         - total
 
+    ReportCapacity:
+      type: object
+      required: [cpuMilli, memoryBytes]
+      properties:
+        cpuMilli: { type: integer, format: int64 }
+        memoryBytes: { type: integer, format: int64 }
+
+    ReportSources:
+      type: object
+      description: Per-source availability. Missing or partial sources cannot establish a zero value.
+      additionalProperties:
+        type: string
+        enum: [ready, forbidden, unavailable, missing, unconfigured, demo, invalid, noData, truncated, incomplete, noSelector]
+
+    ComplianceOwner:
+      type: object
+      required: [kind, name]
+      description: A UID is supplied only for a recognized API version and object identity.
+      properties:
+        kind: { type: string }
+        name: { type: string }
+        uid: { type: string }
+
+    ComplianceRow:
+      type: object
+      required: [source, namespace, name, uid, version, owner, severity, failed, warnings, passed, errors, skipped]
+      properties:
+        source: { type: string, enum: [trivyImages, trivyConfig, kyverno] }
+        namespace: { type: string }
+        name: { type: string }
+        uid: { type: string }
+        version: { type: string }
+        createdAt: { type: string, format: date-time }
+        reportedAt: { type: string, format: date-time }
+        owner: { $ref: '#/components/schemas/ComplianceOwner' }
+        workload: { $ref: '#/components/schemas/ComplianceOwner' }
+        container: { type: string }
+        severity:
+          type: object
+          description: Critical, high, medium, low and unknown buckets. A missing field can indicate incomplete data.
+          additionalProperties: { type: integer, minimum: 0 }
+        failed: { type: integer, minimum: 0 }
+        warnings: { type: integer, minimum: 0 }
+        passed: { type: integer, minimum: 0 }
+        errors: { type: integer, minimum: 0 }
+        skipped: { type: integer, minimum: 0 }
+        incomplete: { type: boolean }
+        policies:
+          type: array
+          maxItems: 10
+          items: { type: string }
+        exceptions:
+          type: array
+          maxItems: 16
+          items:
+            type: object
+            required: [name, state]
+            properties:
+              name: { type: string }
+              state: { type: string, enum: [declared, cleanup, relative, ambiguous, invalid, unknown] }
+              expiresAt: { type: string, format: date-time }
+
+    ComplianceReport:
+      type: object
+      required: [clusterId, namespace, collectedAt, sources, rows]
+      properties:
+        clusterId: { type: string }
+        namespace: { type: string }
+        collectedAt: { type: string, format: date-time }
+        sources: { $ref: '#/components/schemas/ReportSources' }
+        rows:
+          type: array
+          maxItems: 900
+          items: { $ref: '#/components/schemas/ComplianceRow' }
+
+    LogHistoryQuery:
+      type: object
+      additionalProperties: false
+      required: [start, end]
+      description: Start inclusive, end exclusive. At most 24 hours per request and 4096 bytes in the body. Labels use exact matches.
+      properties:
+        start: { type: string, format: date-time }
+        end: { type: string, format: date-time }
+        pod: { type: string, maxLength: 253 }
+        podUid: { type: string, pattern: '^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$', description: "Requires pod and an exact pod_uid_label mapping. A missing mapping returns identityUnavailable." }
+        container: { type: string, maxLength: 63 }
+        app: { type: string, maxLength: 63 }
+        contains: { type: string, description: Case-sensitive literal limited to 256 UTF-8 bytes without CR/LF or NUL }
+        limit: { type: integer, minimum: 1, maximum: 500, default: 200 }
+
+    LogHistory:
+      type: object
+      required: [clusterId, namespace, collectedAt, start, end, state, limited, lines]
+      properties:
+        clusterId: { type: string }
+        namespace: { type: string }
+        collectedAt: { type: string, format: date-time }
+        start: { type: string, format: date-time }
+        end: { type: string, format: date-time }
+        podUid: { type: string, description: Requested instance identity }
+        state: { type: string, enum: [ready, noData, invalid, forbidden, unavailable, unconfigured, tooLarge, throttled, identityUnavailable] }
+        limited: { type: boolean, description: The result reached the requested line limit }
+        lines:
+          type: array
+          maxItems: 500
+          items:
+            type: object
+            required: [at, text]
+            properties:
+              at: { type: string, format: date-time }
+              pod: { type: string }
+              container: { type: string }
+              app: { type: string }
+              text: { type: string, maxLength: 8192, description: Up to 8192 UTF-8 bytes. Log content may contain sensitive data. }
+              shortened: { type: boolean }
+              traceId: { type: string, pattern: '^(?:[0-9a-f]{16}|[0-9a-f]{32})$' }
+              traceLink: { type: string, format: uri, pattern: '^https://' }
+
+    StorageObjectVersion:
+      type: object
+      required: [name, uid, version]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 253 }
+        uid: { type: string, pattern: '^[a-zA-Z0-9._-]{1,128}$' }
+        version: { type: string, pattern: '^[a-zA-Z0-9._-]{1,128}$', description: Kubernetes resourceVersion }
+
+    ClaimDiagnosis:
+      allOf:
+        - $ref: '#/components/schemas/StorageObjectVersion'
+        - type: object
+          required: [clusterId, namespace, collectedAt, sources, phase, class, requested, capacity, expansion, consumers, attachments, checks, snapshotState, canCreate, classes, snapshots]
+          properties:
+            clusterId: { type: string }
+            namespace: { type: string }
+            collectedAt: { type: string, format: date-time }
+            sources: { $ref: '#/components/schemas/ReportSources' }
+            phase: { type: string }
+            class: { type: string }
+            bindingMode: { type: string }
+            requested: { type: string }
+            capacity: { type: string }
+            expansion: { type: string, enum: [settled, unknown, pending, resizing, filesystem, failed] }
+            expandable: { type: boolean }
+            volume: { $ref: '#/components/schemas/StorageObjectVersion' }
+            driver: { type: string }
+            reclaim: { type: string }
+            consumers:
+              type: array
+              maxItems: 200
+              items:
+                type: object
+                required: [name, uid, phase, ready, readOnly]
+                properties:
+                  name: { type: string }
+                  uid: { type: string }
+                  phase: { type: string }
+                  node: { type: string }
+                  ready: { type: boolean }
+                  readOnly: { type: boolean }
+            attachments:
+              type: array
+              maxItems: 100
+              items:
+                type: object
+                required: [node, attached, error]
+                properties:
+                  node: { type: string }
+                  attached: { type: boolean }
+                  error: { type: boolean }
+            checks:
+              type: array
+              items:
+                type: string
+                enum: [noClass, missingClass, missingVolume, bindingMismatch, deleting, delayedBinding, pending, lost, cannotExpand, unused, attachError, notReady]
+            canCreate: { type: boolean, description: Application and Kubernetes checks passed at collection time }
+            snapshotState:
+              type: string
+              enum: [restricted, unbound, binding, deleting, nonCSI, expanding, driver, api, classes, noMatch, ready]
+            classes:
+              type: array
+              maxItems: 200
+              items:
+                allOf:
+                  - $ref: '#/components/schemas/StorageObjectVersion'
+                  - type: object
+                    required: [deletionPolicy]
+                    properties:
+                      deletionPolicy: { type: string, enum: [Delete, Retain] }
+            snapshots:
+              type: array
+              maxItems: 500
+              items:
+                type: object
+                required: [name, class, state, uidMatched]
+                properties:
+                  name: { type: string }
+                  class: { type: string }
+                  state: { type: string, enum: [pending, ready, deleting, failed] }
+                  uidMatched: { type: boolean, description: The recorded source PVC UID annotation matches }
+                  createdAt: { type: string, format: date-time }
+
+    SnapshotRequest:
+      type: object
+      additionalProperties: false
+      required: [name, claim, volume, class]
+      description: Send only the three identity fields for each source. The class must use the volume driver.
+      properties:
+        name: { type: string, minLength: 1, maxLength: 253, description: New VolumeSnapshot DNS subdomain name }
+        claim: { $ref: '#/components/schemas/StorageObjectVersion' }
+        volume: { $ref: '#/components/schemas/StorageObjectVersion' }
+        class: { $ref: '#/components/schemas/StorageObjectVersion' }
+
+    SnapshotPreview:
+      type: object
+      required: [clusterId, namespace, dryRun, plan, ticket, expiresAt]
+      properties:
+        clusterId: { type: string }
+        namespace: { type: string }
+        dryRun: { type: boolean, enum: [true] }
+        expiresAt: { type: string, format: date-time }
+        ticket: { type: string, format: uuid, description: Single-use confirmation valid for five minutes. HA replicas share tickets in PostgreSQL. }
+        plan:
+          type: object
+          required: [name, claim, volume, class, driver, deletionPolicy]
+          properties:
+            name: { type: string }
+            claim: { $ref: '#/components/schemas/StorageObjectVersion' }
+            volume: { $ref: '#/components/schemas/StorageObjectVersion' }
+            class: { $ref: '#/components/schemas/StorageObjectVersion' }
+            driver: { type: string }
+            deletionPolicy: { type: string, enum: [Retain, Delete] }
+
+    SnapshotConfirmation:
+      type: object
+      required: [ticket]
+      additionalProperties: false
+      properties:
+        ticket: { type: string, format: uuid }
+
+    SnapshotSubmission:
+      type: object
+      required: [clusterId, namespace, name, submitted]
+      properties:
+        clusterId: { type: string }
+        namespace: { type: string }
+        name: { type: string }
+        submitted: { type: boolean, enum: [true] }
+
+    AuditMaintenance:
+      type: object
+      description: Queue totals span retained jobs. Cleanup run and worker error indicators are local to this instance.
+      required: [database, enabled, autoPrune, retentionDays, attemptLimit, lastPruned, pruneError, queueError, pending, sending, retrying, sent, failed, failures, paused, eligible, protected, recent]
+      properties:
+        database: { type: boolean }
+        enabled: { type: boolean, description: HTTPS delivery is configured }
+        autoPrune: { type: boolean }
+        retentionDays: { type: integer }
+        cutoff: { type: string, format: date-time }
+        lastPrune: { type: string, format: date-time }
+        lastPruned: { type: integer, minimum: 0 }
+        pruneError: { type: boolean }
+        queueError: { type: boolean }
+        attemptLimit: { type: integer, minimum: 1 }
+        pending: { type: integer, minimum: 0 }
+        sending: { type: integer, minimum: 0 }
+        retrying: { type: integer, minimum: 0 }
+        sent: { type: integer, minimum: 0 }
+        failed: { type: integer, minimum: 0 }
+        failures: { type: integer, minimum: 0, description: Cumulative failed attempts including later successes }
+        paused: { type: integer, minimum: 0, description: Unfinished jobs with a different destination }
+        eligible: { type: integer, minimum: 0 }
+        protected: { type: integer, minimum: 0 }
+        recent:
+          type: array
+          description: Failed deliveries for the current destination first, then paused failures. Each group is ordered by most recent update.
+          maxItems: 20
+          items:
+            type: object
+            required: [auditId, failures, issue, updatedAt, canRetry]
+            properties:
+              auditId: { type: integer, minimum: 1 }
+              failures: { type: integer, minimum: 1 }
+              issue: { type: string, enum: [connection, redirect, http4xx, http5xx, timeout, expired, invalid] }
+              updatedAt: { type: string, format: date-time }
+              canRetry: { type: boolean }
+
+    AuditRetryRequest:
+      type: object
+      required: [confirm]
+      additionalProperties: false
+      properties:
+        confirm: { type: boolean, enum: [true] }
+
+    AuditRetryReceipt:
+      type: object
+      required: [auditId, queued]
+      properties:
+        auditId: { type: integer, minimum: 1 }
+        queued: { type: boolean, enum: [true] }
+
+    InspectionReport:
+      type: object
+      required: [clusterId, collectedAt, current, target, score, coverage, blockers, checks, allocatable, requested]
+      properties:
+        clusterId: { type: string }
+        collectedAt: { type: string, format: date-time }
+        current: { type: string, example: v1.36.2 }
+        target: { type: string, example: v1.37 }
+        score:
+          type: integer
+          minimum: 0
+          maximum: 100
+          nullable: true
+          description: Weighted percentage for known checks only. Null when no result is known.
+        coverage: { type: integer, minimum: 0, maximum: 100, description: Percentage of total weight evaluated }
+        blockers: { type: integer, minimum: 0 }
+        allocatable: { $ref: '#/components/schemas/ReportCapacity' }
+        requested: { $ref: '#/components/schemas/ReportCapacity' }
+        checks:
+          type: array
+          items:
+            type: object
+            required: [key, state, total, affected, weight, evidence]
+            properties:
+              key: { type: string, example: skew }
+              state: { type: string, enum: [pass, warn, blocked, unknown] }
+              reason: { type: string }
+              total: { type: integer }
+              affected: { type: integer }
+              weight: { type: integer }
+              evidence:
+                type: array
+                maxItems: 12
+                items:
+                  type: object
+                  required: [kind, name]
+                  properties:
+                    kind: { type: string }
+                    name: { type: string }
+                    namespace: { type: string }
+                    value: { type: string }
+
+    UsageTrend:
+      type: object
+      required: [p95, samples, advice]
+      properties:
+        p95: { type: number, nullable: true, description: Hourly nearest-rank P95 in millicores or bytes }
+        samples: { type: integer, minimum: 0, maximum: 168 }
+        advice: { type: string, enum: [incomplete, lowCoverage, noRequest, under, over, balanced] }
+
+    EfficiencyReport:
+      type: object
+      required: [clusterId, namespace, collectedAt, end, hours, sources, idle, sharedPool, unallocated, rows]
+      properties:
+        clusterId: { type: string }
+        namespace: { type: string }
+        collectedAt: { type: string, format: date-time }
+        end: { type: string, format: date-time, description: Last UTC hour sampled }
+        hours: { type: integer, example: 168 }
+        sources: { $ref: '#/components/schemas/ReportSources' }
+        idle: { type: number, nullable: true }
+        sharedPool: { type: number, nullable: true }
+        unallocated: { type: number, nullable: true }
+        rows:
+          type: array
+          items:
+            type: object
+            required: [namespace, project, pods, requested, unsetCPU, unsetMemory, cpu, memory, cost]
+            properties:
+              namespace: { type: string }
+              project: { type: string }
+              pods: { type: integer }
+              requested: { $ref: '#/components/schemas/ReportCapacity' }
+              unsetCPU: { type: integer }
+              unsetMemory: { type: integer }
+              cpu: { $ref: '#/components/schemas/UsageTrend' }
+              memory: { $ref: '#/components/schemas/UsageTrend' }
+              cost:
+                type: object
+                nullable: true
+                required: [total, shared]
+                properties:
+                  total: { type: number, description: Seven-day allocation including apportioned shared costs }
+                  shared: { type: number, nullable: true }
+
+    ArgoInventory:
+      type: object
+      required: [clusterId, namespace, collectedAt, state, truncated, applications]
+      properties:
+        clusterId: { type: string }
+        namespace: { type: string, description: Namespace of the Application objects }
+        collectedAt: { type: string, format: date-time }
+        state: { type: string, enum: [ready, noData, missing, forbidden, unavailable] }
+        truncated: { type: boolean }
+        applications:
+          type: array
+          maxItems: 250
+          items:
+            type: object
+            required: [name, namespace, project, destination, local, sync, health, sources, resources]
+            properties:
+              name: { type: string }
+              namespace: { type: string }
+              project: { type: string }
+              destination: { type: string }
+              local: { type: boolean, description: True when the destination explicitly identifies the current cluster }
+              sync: { type: string }
+              health: { type: string }
+              reconciledAt: { type: string }
+              truncated: { type: boolean }
+              sources:
+                type: array
+                maxItems: 8
+                items:
+                  type: object
+                  properties:
+                    repository: { type: string, description: Sanitized HTTPS link }
+                    path: { type: string }
+                    target: { type: string, description: Desired revision }
+                    revision: { type: string, description: Most recently compared revision }
+                    deployed: { type: string, description: Latest matching deployment history entry }
+              resources:
+                type: array
+                maxItems: 200
+                items:
+                  type: object
+                  required: [kind, name, namespace, sync, health, prune]
+                  properties:
+                    group: { type: string }
+                    kind: { type: string }
+                    name: { type: string }
+                    namespace: { type: string }
+                    sync: { type: string }
+                    health: { type: string }
+                    prune: { type: boolean }
+
+    ServiceDiagnostics:
+      type: object
+      required: [clusterId, collectedAt, namespace, name, uid, serviceType, clusterIP, selector, publishNotReady, sources, routes, ports, slices, endpoints, selectedPods, readyPods, unmatched, policies, flows]
+      properties:
+        clusterId: { type: string }
+        collectedAt: { type: string, format: date-time }
+        namespace: { type: string }
+        name: { type: string }
+        uid: { type: string }
+        serviceType: { type: string }
+        clusterIP: { type: string }
+        selector: { type: string }
+        publishNotReady: { type: boolean }
+        sources: { $ref: '#/components/schemas/ReportSources' }
+        routes:
+          type: array
+          maxItems: 250
+          items:
+            type: object
+            required: [kind, name, host, path, port, state]
+            properties:
+              kind: { type: string, enum: [Ingress, HTTPRoute] }
+              name: { type: string }
+              host: { type: string }
+              path: { type: string }
+              port: { type: string }
+              state: { type: string, enum: [matched, badPort, pendingRoute, disabled] }
+        ports:
+          type: array
+          items:
+            type: object
+            required: [name, protocol, port, target, ready, waiting, mismatch, unverified]
+            properties:
+              name: { type: string }
+              protocol: { type: string }
+              port: { type: integer }
+              target: { type: string }
+              ready: { type: integer }
+              waiting: { type: integer }
+              mismatch: { type: integer }
+              unverified: { type: integer }
+              examples:
+                type: array
+                maxItems: 8
+                items:
+                  type: object
+                  required: [slice, expected, actual]
+                  properties:
+                    slice: { type: string }
+                    pod: { type: string }
+                    expected: { type: integer }
+                    actual: { type: integer }
+        slices: { type: integer }
+        endpoints:
+          type: array
+          maxItems: 200
+          items:
+            type: object
+            required: [slice, address, state]
+            properties:
+              slice: { type: string }
+              pod: { type: string }
+              address: { type: string }
+              state: { type: string, enum: [ready, unknown, waiting, terminating, podNotReady, stale] }
+        selectedPods: { type: integer }
+        readyPods: { type: integer }
+        unmatched: { type: array, items: { type: string } }
+        policies: { type: array, items: { type: string } }
+        flows:
+          type: array
+          maxItems: 100
+          items:
+            type: object
+            required: [source, destination, verdict, rate]
+            properties:
+              source: { type: string }
+              destination: { type: string }
+              verdict: { type: string }
+              reason: { type: string }
+              rate: { type: number, description: Inbound events per second over five minutes }
+
+    AuditFields:
+      type: object
+      description: Optional correlation and change fields. Older records may lack a target.
+      properties:
+        cluster_id: { type: string }
+        namespace: { type: string }
+        object_name: { type: string }
+        object_uid: { type: string }
+        approval_id: { type: string, format: uuid }
+        batch_id: { type: string, format: uuid }
+        decision: { type: string, enum: [approved, rejected, retry] }
+        verification: { type: string }
+        change_stage: { type: string, enum: [preview, submitted, applied] }
+        changes_limited: { type: boolean }
+        changes:
+          type: array
+          maxItems: 24
+          items:
+            type: object
+            required: [field, values]
+            properties:
+              field: { type: string }
+              values:
+                type: array
+                description: Previous, submitted and admitted values in order
+                minItems: 3
+                maxItems: 3
+                items: { type: string }
+
+    AuditEvent:
+      type: object
+      required: [id, action, resource, created_at, details]
+      properties:
+        id: { type: integer }
+        user_id: { type: integer, nullable: true }
+        username: { type: string }
+        action: { type: string }
+        resource: { type: string }
+        resource_id: { type: string }
+        method: { type: string }
+        path: { type: string }
+        status_code: { type: integer }
+        result: { type: string }
+        duration_ms: { type: number }
+        ip_address: { type: string }
+        user_agent: { type: string }
+        region: { type: string }
+        region_kind: { type: string }
+        country: { type: string }
+        province: { type: string }
+        city: { type: string }
+        isp: { type: string }
+        created_at: { type: string, format: date-time }
+        details:
+          $ref: '#/components/schemas/AuditFields'
+
+    AuditPage:
+      type: object
+      required: [logs, page, page_size, total]
+      properties:
+        page: { type: integer, minimum: 1 }
+        page_size: { type: integer, minimum: 1, maximum: 100 }
+        total: { type: integer, minimum: 0 }
+        logs:
+          type: array
+          items:
+            $ref: '#/components/schemas/AuditEvent'
+
+    AuditReport:
+      type: object
+      required: [start_time, end_time, matched_events, total_events, truncated, events, action_summary]
+      properties:
+        start_time: { type: string, format: date-time }
+        end_time: { type: string, format: date-time }
+        user_id: { type: integer }
+        matched_events: { type: integer, minimum: 0, description: Count for the entire filter }
+        total_events: { type: integer, minimum: 0, maximum: 10000, description: Events included in the breakdowns }
+        truncated: { type: boolean, description: Only the newest 10000 matches are included in breakdowns }
+        login_attempts: { type: integer }
+        failed_logins: { type: integer }
+        login_success_rate: { type: number }
+        permission_denials: { type: integer }
+        action_summary: { type: object, additionalProperties: { type: integer } }
+        user_activity: { type: object, additionalProperties: { type: integer } }
+        ip_activity: { type: object, additionalProperties: { type: integer } }
+        events:
+          type: array
+          description: Empty when summary_only is true. Full reports preserve the historical string format of details.
+          maxItems: 10000
+          items:
+            type: object
+            required: [id, action, created_at, details]
+            properties:
+              id: { type: integer }
+              action: { type: string }
+              created_at: { type: string, format: date-time }
+              details: { type: string }
+
+  parameters:
+    DeleteObjectName:
+      name: name
+      in: path
+      required: true
+      description: Exact name of the reviewed Kubernetes resource.
+      schema: { type: string, minLength: 1 }
+    DeleteUID:
+      name: uid
+      in: query
+      required: true
+      description: The UID shown when deletion was confirmed.
+      schema: { type: string, pattern: '^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$' }
+    DeleteVersion:
+      name: resourceVersion
+      in: query
+      required: true
+      description: The opaque metadata.resourceVersion from that same object. Supply it exactly once.
+      schema: { type: string, pattern: '^[!-~]{1,256}$' }
+    ResourceView:
+      name: view
+      in: query
+      required: true
+      description: This operation documents the paged variants of the collection endpoint.
+      schema: { type: string, enum: [page, names] }
+    ResourceLimit:
+      name: limit
+      in: query
+      required: true
+      description: Kubernetes page size before local filtering.
+      schema: { type: integer, minimum: 1, maximum: 500 }
+    ResourceCursor:
+      name: continue
+      in: query
+      description: Opaque continuation, valid for up to five minutes. Use it only with the same account, cluster, resource, namespace, page size, view and filters (including matchUID). On HTTP 410 restart at page one. A revoked scope can also return 403.
+      schema: { type: string }
+    ResourceName:
+      name: nameContains
+      in: query
+      description: Case-insensitive substring of the resource name.
+      schema: { type: string }
+    ResourceLabels:
+      name: labelSelector
+      in: query
+      description: Kubernetes label selector.
+      schema: { type: string }
+    ResourceUIDs:
+      name: matchUID
+      in: query
+      description: One comma-separated list of exact UIDs for view=page. All access and other filters still apply.
+      style: form
+      explode: false
+      schema:
+        type: array
+        minItems: 1
+        maxItems: 25
+        uniqueItems: true
+        items: { type: string, pattern: '^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$' }
+    PasskeySession:
+      in: query
+      name: session_id
+      required: true
+      description: The single-use request ID returned by the matching begin endpoint.
+      schema: { type: string, minLength: 1 }
+    AuditCluster:
+      name: cluster_id
+      in: query
+      description: Exact cluster ID recorded on the event. Independent of the active cluster.
+      schema: { type: string, maxLength: 253 }
+    AuditNamespace:
+      name: namespace
+      in: query
+      description: Exact namespace recorded on the event.
+      schema: { type: string, maxLength: 253 }
+    AuditObject:
+      name: object_uid
+      in: query
+      description: Exact Kubernetes object UID where available.
+      schema: { type: string, maxLength: 253 }
+    AuditApproval:
+      name: approval_id
+      in: query
+      description: Restore or deployment approval ID.
+      schema: { type: string, format: uuid }
+    AuditBatch:
+      name: batch_id
+      in: query
+      description: Batch operation ID.
+      schema: { type: string, format: uuid }
+    AuditAction:
+      name: action
+      in: query
+      description: Exact action, such as api_request.
+      schema: { type: string, maxLength: 253 }
+    DenialsOnly:
+      name: denials_only
+      in: query
+      description: Only permission_denied events and api_request events with HTTP status 403.
+      schema: { type: boolean, default: false }
+    AuditUser:
+      name: user_id
+      in: query
+      description: Account ID.
+      schema: { type: integer, minimum: 0, maximum: 4294967295 }
+    ReportCluster:
+      name: clusterId
+      in: query
+      required: true
+      description: Explicit target cluster ID
+      schema: { type: string, minLength: 1 }
+    ReportNamespace:
+      name: namespace
+      in: query
+      description: Omit for all namespaces. This requires cluster-wide read access.
+      schema: { type: string, maxLength: 63 }
+
+  requestBodies:
+    PasswordChange:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [old_password, new_password]
+            properties:
+              old_password: { type: string, format: password, writeOnly: true }
+              new_password: { type: string, format: password, writeOnly: true }
+    AuthenticatorCode:
+      required: true
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/AuthenticatorCode' }
+    PasskeyCredential:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [id, rawId, response, type]
+            description: The JSON form of the browser PublicKeyCredential.
+            properties:
+              id: { type: string }
+              rawId: { type: string }
+              response: { type: object }
+              type: { type: string, enum: [public-key] }
+
+  responses:
+    AccountConflict:
+      description: Account data or role assignments have changed. Reload the directory before submitting a new edit.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    AccountSyncFailed:
+      description: Account changes were saved but policy synchronization failed. Verify effective permissions before retrying.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    MembershipResult:
+      description: The role operation completed. A changed role set invalidates all existing sessions for the account.
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/Success'
+              - type: object
+                required: [data]
+                properties:
+                  data: { $ref: '#/components/schemas/RoleMembership' }
+    DeleteAccepted:
+      description: Kubernetes accepted the delete request. Finalizers or a grace period can delay removal.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [code, message, data]
+            properties:
+              code: { type: integer, enum: [200] }
+              message: { type: string }
+              data: { type: object, nullable: true, enum: [null] }
+    DeleteConflict:
+      description: The reviewed UID or resource version no longer matches. Read the current object and request new confirmation.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    ResourcePageResult:
+      description: A page in Kubernetes order. Continue until metadata.continue is empty or absent.
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/Success'
+              - type: object
+                required: [data]
+                properties:
+                  data: { $ref: '#/components/schemas/ResourcePage' }
+    AccountChanged:
+      description: Account operation completed
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Success' }
+    SignedIn:
+      description: Session created
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/Success'
+              - type: object
+                required: [data]
+                properties:
+                  data: { $ref: '#/components/schemas/SignedIn' }
+    BeginWebAuthn:
+      description: Complete the request from the same origin. High-availability replicas share encrypted challenges.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [code, data]
+            properties:
+              code: { type: integer, enum: [200] }
+              data: { $ref: '#/components/schemas/PasskeyChallenge' }
+    AuthError:
+      description: Invalid input, unavailable session, insufficient access or request failure
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    ReportError:
+      description: Invalid request, denied access or unavailable target
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+
 paths:
+  /storage/recovery/{namespace}/{id}/evidence:
+    get:
+      tags: [Storage]
+      operationId: getVolumeDrillEvidence
+      summary: "Review a restore drill and recheck recorded target identities"
+      description: "Administrator only. Returns one scoped record and a read-only inventory. Targets are evaluated only for successful checks. Inventory is partial and does not authorize deletion. No sample digests or credentials are returned."
+      parameters:
+        - $ref: '#/components/parameters/ReportCluster'
+        - { name: namespace, in: path, required: true, schema: { type: string, maxLength: 63 } }
+        - { name: id, in: path, required: true, schema: { type: string, maxLength: 63 } }
+      responses:
+        '200':
+          description: "Review a restore drill and recheck recorded target identities"
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Success'
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/DrillEvidence' }
+        default: { $ref: '#/components/responses/ReportError' }
+
+  /provision/rollouts/candidates:
+    get:
+      tags: [Rollouts]
+      operationId: rolloutCandidates
+      summary: "List eligible installations or isolated synthetic targets"
+      description: "Administrators only. Imported clusters and installations with unverified host keys are excluded."
+      parameters:
+        - { in: query, name: simulation, required: true, schema: { type: boolean } }
+      responses:
+        '200':
+          description: "List eligible installations or isolated synthetic targets"
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Success'
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/RolloutInventory' }
+        default: { $ref: '#/components/responses/ReportError' }
+  /provision/rollouts:
+    get:
+      tags: [Rollouts]
+      operationId: listRollouts
+      summary: "List up to 100 rollouts, prioritizing work in progress"
+      responses:
+        '200':
+          description: "List up to 100 rollouts, prioritizing work in progress"
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Success'
+                  - type: object
+                    properties:
+                      data: { type: array, items: { $ref: '#/components/schemas/UpgradeRollout' } }
+        default: { $ref: '#/components/responses/ReportError' }
+    post:
+      tags: [Rollouts]
+      operationId: createRollout
+      summary: "Create a rollout draft without changing any cluster"
+      description: "Use plan IDs. Batch one must contain only eligible pilots. Select up to 24 distinct targets. Scenarios other than the empty string require simulation mode."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RolloutInput' }
+      responses:
+        '200':
+          description: "Create a rollout draft without changing any cluster"
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Success'
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/UpgradeRollout' }
+        default: { $ref: '#/components/responses/ReportError' }
+  /provision/rollouts/{id}:
+    get:
+      tags: [Rollouts]
+      operationId: getRollout
+      summary: "Read rollout and its 100 most recent events"
+      description: "Pass the last returned event ID to request older events."
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+        - { in: query, name: before, schema: { type: integer, minimum: 0 } }
+      responses:
+        '200':
+          description: "Read rollout and its 100 most recent events"
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Success'
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/RolloutDetail' }
+        default: { $ref: '#/components/responses/ReportError' }
+  /provision/rollouts/{id}/actions:
+    post:
+      tags: [Rollouts]
+      operationId: actOnRollout
+      summary: "Operate one batch at the current revision"
+      description: "Explicitly match simulation mode. For live start, resume, retry or advance, supply acknowledge=true and confirmation equal to the saved name, @ and normalized version. A pause takes effect at a safe boundary. Cancellation does not roll back upgrades."
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RolloutAction' }
+      responses:
+        '200':
+          description: "Operate one batch at the current revision"
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Success'
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/RolloutAccepted' }
+        default: { $ref: '#/components/responses/ReportError' }
+
+  /plugins:
+    get:
+      tags: [Plugins]
+      operationId: listPlugins
+      summary: "List enabled plugins for the current user"
+      responses:
+        '200':
+          description: "List enabled plugins for the current user"
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Success'
+                  - type: object
+                    properties:
+                      data: { type: array, items: { $ref: '#/components/schemas/PluginManifest' } }
+        default: { $ref: '#/components/responses/ReportError' }
+  /plugins/{id}/entry:
+    get:
+      tags: [Plugins]
+      operationId: getPluginEntry
+      summary: "Read one reviewed plugin page"
+      description: "Compare the digest with the plugin list. Render only in a sandboxed frame with an opaque origin."
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: digest, in: query, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: "Read one reviewed plugin page"
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Success'
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/PluginEntry' }
+        default: { $ref: '#/components/responses/ReportError' }
+  /admin/plugins:
+    get:
+      tags: [Plugins]
+      operationId: getPluginCatalog
+      summary: "List installed packages, compatibility, roles and approval state"
+      responses:
+        '200':
+          description: "List installed packages, compatibility, roles and approval state"
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Success'
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/PluginCatalog' }
+        default: { $ref: '#/components/responses/ReportError' }
+  /admin/plugins/{id}:
+    put:
+      tags: [Plugins]
+      operationId: setPlugin
+      summary: "Set plugin availability with digest and revision checks"
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/PluginSwitch' }
+      responses:
+        '200':
+          description: "Set plugin availability with digest and revision checks"
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Success'
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/PluginReport' }
+        default: { $ref: '#/components/responses/ReportError' }
+
+  /auth/oidc/info:
+    get:
+      tags: [Authentication]
+      operationId: oidcInfo
+      summary: "Read the public identity provider label"
+      security: []
+      responses:
+        '200':
+          description: "Read the public identity provider label"
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Success'
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/OIDCInfo' }
+        default: { $ref: '#/components/responses/ReportError' }
+  /auth/oidc/start:
+    post:
+      tags: [Authentication]
+      operationId: oidcStart
+      summary: "Start a browser authorization code flow"
+      description: "The service issues an HttpOnly ck_oidc cookie valid for five minutes. Use the configured console origin."
+      security: []
+      responses:
+        '200':
+          description: "Start a browser authorization code flow"
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Success'
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/OIDCAuthorize' }
+        default: { $ref: '#/components/responses/ReportError' }
+  /auth/oidc/callback:
+    post:
+      tags: [Authentication]
+      operationId: oidcCallback
+      summary: "Exchange a single-use code and verify identity, nonce and group membership"
+      description: "Applications must not persist the code or upstream tokens. No matching group returns 403. Changed policy or a newer grant returns 409."
+      security: []
+      parameters:
+        - { name: ck_oidc, in: cookie, required: true, schema: { type: string, writeOnly: true } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/OIDCCallback' }
+      responses:
+        '200':
+          description: "Exchange a single-use code and verify identity, nonce and group membership"
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Success'
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/SignedIn' }
+        default: { $ref: '#/components/responses/ReportError' }
+  /auth/oidc/revoke:
+    post:
+      tags: [Authentication]
+      operationId: oidcRevoke
+      security: [{ LifecycleToken: [] }]
+      summary: "Revoke a subject’s sessions and synchronized access"
+      description: "Only for trusted lifecycle receivers. Does not disclose whether the subject is registered. Disable the upstream account first."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/OIDCLifecycle' }
+      responses:
+        '200':
+          description: "Revoke a subject’s sessions and synchronized access"
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Success'
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/OIDCAccepted' }
+        default: { $ref: '#/components/responses/ReportError' }
+  /admin/oidc:
+    get:
+      tags: [Authentication]
+      operationId: oidcSettings
+      summary: "Read OIDC configuration and the current mapping revision"
+      responses:
+        '200':
+          description: "Read OIDC configuration and the current mapping revision"
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Success'
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/OIDCSettings' }
+        default: { $ref: '#/components/responses/ReportError' }
+    put:
+      tags: [Authentication]
+      operationId: replaceOIDCSettings
+      summary: "Replace group rules with explicit revocation of current OIDC sessions"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/OIDCReplace' }
+      responses:
+        '200':
+          description: "Replace group rules with explicit revocation of current OIDC sessions"
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Success'
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/OIDCSettings' }
+        default: { $ref: '#/components/responses/ReportError' }
+  /admin/oidc/discover:
+    post:
+      tags: [Authentication]
+      operationId: oidcDiscover
+      summary: "Check provider metadata and allowed HTTPS endpoints"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { type: object, additionalProperties: false }
+      responses:
+        '200':
+          description: "Check provider metadata and allowed HTTPS endpoints"
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Success'
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/OIDCCheck' }
+        default: { $ref: '#/components/responses/ReportError' }
+
+  /me/projects:
+    get:
+      tags: [Projects]
+      operationId: listMyProjects
+      summary: "List assigned projects, budgets and committed reservations"
+      responses:
+        '200':
+          description: "List assigned projects, budgets and committed reservations"
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Success'
+                  - type: object
+                    properties:
+                      data: { type: array, items: { $ref: '#/components/schemas/ProjectSummary' } }
+        default: { $ref: '#/components/responses/ReportError' }
+  /me/projects/{id}:
+    get:
+      tags: [Projects]
+      operationId: getProject
+      summary: "Read allocations, observed requests, and quota drift"
+      description: "Membership is checked before cluster reads. Only administrators receive the member list."
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: "Read allocations, observed requests, and quota drift"
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Success'
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/ProjectDetail' }
+        default: { $ref: '#/components/responses/ReportError' }
+  /admin/teams:
+    get:
+      tags: [Projects]
+      operationId: listProjectTeams
+      summary: "List teams and membership"
+      responses:
+        '200':
+          description: "List teams and membership"
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Success'
+                  - type: object
+                    properties:
+                      data: { type: array, items: { $ref: '#/components/schemas/ProjectTeam' } }
+        default: { $ref: '#/components/responses/ReportError' }
+    post:
+      tags: [Projects]
+      operationId: createProjectTeam
+      summary: "Create team"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/TeamInput' }
+      responses:
+        '200':
+          description: "Create team"
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Success'
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/ProjectTeam' }
+        default: { $ref: '#/components/responses/ReportError' }
+  /admin/teams/{id}:
+    delete:
+      tags: [Projects]
+      operationId: deleteProjectTeam
+      summary: "Remove an empty team"
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: "Remove an empty team"
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Success'
+                  - type: object
+                    properties:
+                      data: { nullable: true, type: object }
+        default: { $ref: '#/components/responses/ReportError' }
+  /admin/teams/{id}/members:
+    put:
+      tags: [Projects]
+      operationId: setProjectTeamMember
+      summary: "Assign a user and cap their role within this team"
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ProjectMemberInput' }
+      responses:
+        '200':
+          description: "Assign a user and cap their role within this team"
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Success'
+                  - type: object
+                    properties:
+                      data: { nullable: true, type: object }
+        default: { $ref: '#/components/responses/ReportError' }
+  /admin/teams/{id}/members/{userId}:
+    delete:
+      tags: [Projects]
+      operationId: removeProjectTeamMember
+      summary: "Remove a team membership, preserving other sources"
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: userId, in: path, required: true, schema: { type: integer, minimum: 1 } }
+      responses:
+        '200':
+          description: "Remove a team membership, preserving other sources"
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Success'
+                  - type: object
+                    properties:
+                      data: { nullable: true, type: object }
+        default: { $ref: '#/components/responses/ReportError' }
+  /admin/users:
+    get:
+      tags: [Administration]
+      operationId: listAdminUsers
+      summary: Search accounts before pagination and include all assigned role names
+      parameters:
+        - { in: query, name: page, schema: { type: integer, minimum: 1, default: 1 } }
+        - { in: query, name: page_size, schema: { type: integer, minimum: 1, maximum: 100, default: 20 } }
+        - { in: query, name: search, description: Literal substring of username or email or display name, schema: { type: string } }
+        - { in: query, name: status, schema: { type: string, enum: [all, active, inactive] } }
+      responses:
+        '200':
+          description: Accounts ordered by descending ID
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Success'
+                  - type: object
+                    required: [data]
+                    properties:
+                      data: { $ref: '#/components/schemas/AccountDirectory' }
+        default: { $ref: '#/components/responses/AuthError' }
+    post:
+      tags: [Administration]
+      operationId: createAdminUser
+      summary: Create a local account and all its initial roles in one transaction
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AccountCreate' }
+      responses:
+        '200':
+          description: Account and role assignments created
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Success'
+                  - type: object
+                    required: [data]
+                    properties:
+                      data:
+                        type: object
+                        required: [username, email, roles, status]
+                        properties:
+                          username: { type: string }
+                          email: { type: string }
+                          roles: { type: string }
+                          status: { type: string, enum: [created] }
+        '503': { $ref: '#/components/responses/AccountSyncFailed' }
+        default: { $ref: '#/components/responses/AuthError' }
+  /admin/users/{id}:
+    put:
+      tags: [Administration]
+      operationId: updateAdminUser
+      summary: Edit an account and optionally replace its local roles
+      description: A changed role set revokes existing sessions. OIDC group memberships and protected accounts cannot be reassigned.
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: integer, minimum: 1 } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AccountEdit' }
+      responses:
+        '200':
+          description: Updated profile and role objects
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Success'
+                  - type: object
+                    required: [data]
+                    properties:
+                      data:
+                        allOf:
+                          - $ref: '#/components/schemas/AccountFields'
+                          - type: object
+                            required: [roles]
+                            properties:
+                              roles:
+                                type: array
+                                items:
+                                  type: object
+                                  required: [id, name]
+                                  properties:
+                                    id: { type: integer }
+                                    name: { type: string }
+        '409': { $ref: '#/components/responses/AccountConflict' }
+        '503': { $ref: '#/components/responses/AccountSyncFailed' }
+        default: { $ref: '#/components/responses/AuthError' }
+  /admin/users/{id}/status:
+    put:
+      tags: [Administration]
+      operationId: updateAdminUserStatus
+      summary: Enable or disable an account and revoke sessions on disable
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: integer, minimum: 1 } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [is_active]
+              properties:
+                is_active: { type: boolean }
+      responses:
+        '200': { $ref: '#/components/responses/AccountChanged' }
+        '409': { $ref: '#/components/responses/AccountConflict' }
+        default: { $ref: '#/components/responses/AuthError' }
+  /admin/roles/assign:
+    post:
+      tags: [Administration]
+      operationId: assignAdminUserRole
+      summary: Assign a role to a local account
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RoleMembership' }
+      responses:
+        '200': { $ref: '#/components/responses/MembershipResult' }
+        '409': { $ref: '#/components/responses/AccountConflict' }
+        '503': { $ref: '#/components/responses/AccountSyncFailed' }
+        default: { $ref: '#/components/responses/AuthError' }
+  /admin/roles/remove:
+    post:
+      tags: [Administration]
+      operationId: removeAdminUserRole
+      summary: Remove a role from a local account
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RoleMembership' }
+      responses:
+        '200': { $ref: '#/components/responses/MembershipResult' }
+        '409': { $ref: '#/components/responses/AccountConflict' }
+        '503': { $ref: '#/components/responses/AccountSyncFailed' }
+        default: { $ref: '#/components/responses/AuthError' }
+  /admin/projects:
+    post:
+      tags: [Projects]
+      operationId: createProject
+      summary: "Create project and budget"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ProjectInput' }
+      responses:
+        '200':
+          description: "Create project and budget"
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Success'
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/Project' }
+        default: { $ref: '#/components/responses/ReportError' }
+  /admin/projects/{id}:
+    put:
+      tags: [Projects]
+      operationId: updateProject
+      summary: "Edit budget or name using the current revision"
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ProjectInput' }
+      responses:
+        '200':
+          description: "Edit budget or name using the current revision"
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Success'
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/Project' }
+        default: { $ref: '#/components/responses/ReportError' }
+    delete:
+      tags: [Projects]
+      operationId: deleteProject
+      summary: "Remove an empty project"
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: revision, in: query, required: true, schema: { type: integer, minimum: 1 } }
+      responses:
+        '200':
+          description: "Remove an empty project"
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Success'
+                  - type: object
+                    properties:
+                      data: { nullable: true, type: object }
+        default: { $ref: '#/components/responses/ReportError' }
+  /admin/projects/{id}/namespaces/_preview:
+    post:
+      tags: [Projects]
+      operationId: previewProjectNamespace
+      summary: "Preview a new or adopted namespace"
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ProjectAllocationInput' }
+      responses:
+        '200':
+          description: "Preview a new or adopted namespace"
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Success'
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/ProjectAllocationPreview' }
+        default: { $ref: '#/components/responses/ReportError' }
+  /admin/projects/{id}/namespaces:
+    post:
+      tags: [Projects]
+      operationId: provisionProjectNamespace
+      summary: "Reserve budget, initialize quota and defaults"
+      description: "The administrator must confirm their preview. Conflicts require fresh inspection. HTTP 422 indicates insufficient project budget."
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ProjectConfirmation' }
+      responses:
+        '200':
+          description: "Reserve budget, initialize quota and defaults"
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Success'
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/ProjectAllocation' }
+        default: { $ref: '#/components/responses/ReportError' }
+  /admin/projects/{id}/namespaces/{allocation}/reconcile:
+    post:
+      tags: [Projects]
+      operationId: reconcileProjectNamespace
+      summary: "Recheck matching objects or free an absent namespace reservation"
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: allocation, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ProjectReconciliation' }
+      responses:
+        '200':
+          description: "Recheck matching objects or free an absent namespace reservation"
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Success'
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/ProjectAllocation' }
+        default: { $ref: '#/components/responses/ReportError' }
+
+  /admin/availability:
+    get:
+      tags: [Administration]
+      operationId: getAvailability
+      summary: "List live replica heartbeats and active lease windows"
+      description: "Administrator only. Replicas report the last observed cluster and policy revisions. Lease tokens, configuration tags and credentials are never returned."
+      responses:
+        '200':
+          description: "List live replica heartbeats and active lease windows"
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Success'
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/Availability' }
+        default: { $ref: '#/components/responses/ReportError' }
+
+  /storage/recovery/{namespace}:
+    get:
+      tags: [Storage]
+      operationId: getVolumeReport
+      summary: "Inspect volume evidence, backup locations and recovery drills"
+      description: "A namespace grant returns PVCs and snapshots only. Administrators with database storage can submit rehearsal jobs."
+      parameters:
+        - $ref: '#/components/parameters/ReportCluster'
+        - { name: namespace, in: path, required: true, schema: { type: string, maxLength: 63 } }
+      responses:
+        '200':
+          description: "Inspect volume evidence, backup locations and recovery drills"
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Success'
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/VolumeReport' }
+        default: { $ref: '#/components/responses/ReportError' }
+    post:
+      tags: [Storage]
+      operationId: confirmVolumeDrill
+      summary: "Consume one preview and submit a controlled Velero action"
+      description: "Requires admin. Inspect pending or unknown outcomes before retrying."
+      parameters:
+        - $ref: '#/components/parameters/ReportCluster'
+        - { name: namespace, in: path, required: true, schema: { type: string, maxLength: 63 } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SnapshotConfirmation' }
+      responses:
+        '200':
+          description: "Consume one preview and submit a controlled Velero action"
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Success'
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/VolumeOperation' }
+        default: { $ref: '#/components/responses/ReportError' }
+  /storage/recovery/{namespace}/_preview:
+    post:
+      tags: [Storage]
+      operationId: previewVolumeDrill
+      summary: "Dry-run a sample backup or isolated restore"
+      description: "Requires admin and a CSI data mover. Confirmation expires in five minutes."
+      parameters:
+        - $ref: '#/components/parameters/ReportCluster'
+        - { name: namespace, in: path, required: true, schema: { type: string, maxLength: 63 } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/VolumeDrill' }
+      responses:
+        '200':
+          description: "Dry-run a sample backup or isolated restore"
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Success'
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/DrillPreview' }
+        default: { $ref: '#/components/responses/ReportError' }
+  /storage/recovery/{namespace}/{id}/verify:
+    post:
+      tags: [Storage]
+      operationId: verifyVolumeDrill
+      summary: "Verify the binding and workload against the reported sample receipt"
+      description: "Administrator only. Results are recorded once, including failures."
+      parameters:
+        - $ref: '#/components/parameters/ReportCluster'
+        - { name: namespace, in: path, required: true, schema: { type: string, maxLength: 63 } }
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/VolumeVerification' }
+      responses:
+        '200':
+          description: "Verify the binding and workload against the reported sample receipt"
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Success'
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/VolumeOperation' }
+        default: { $ref: '#/components/responses/ReportError' }
+
+  /{resource}:
+    get:
+      tags: [Resources]
+      operationId: listResourcePage
+      summary: Read a cluster-scoped or all-namespaces resource page
+      parameters:
+        - name: resource
+          in: path
+          required: true
+          schema:
+            oneOf:
+              - $ref: '#/components/schemas/NamespacedCollection'
+              - $ref: '#/components/schemas/ClusterCollection'
+        - $ref: '#/components/parameters/ReportCluster'
+        - $ref: '#/components/parameters/ResourceView'
+        - $ref: '#/components/parameters/ResourceLimit'
+        - $ref: '#/components/parameters/ResourceCursor'
+        - $ref: '#/components/parameters/ResourceName'
+        - $ref: '#/components/parameters/ResourceLabels'
+        - $ref: '#/components/parameters/ResourceUIDs'
+      responses:
+        '200': { $ref: '#/components/responses/ResourcePageResult' }
+        '400': { $ref: '#/components/responses/ReportError' }
+        '401': { $ref: '#/components/responses/ReportError' }
+        '403': { $ref: '#/components/responses/ReportError' }
+        '404': { $ref: '#/components/responses/ReportError' }
+        '410': { $ref: '#/components/responses/ReportError' }
+        default: { $ref: '#/components/responses/ReportError' }
+  /namespaces/{namespace}/{resource}:
+    get:
+      tags: [Resources]
+      operationId: listNamespacedResourcePage
+      summary: Read a resource page for one authorized namespace
+      parameters:
+        - name: namespace
+          in: path
+          required: true
+          schema: { type: string, minLength: 1, maxLength: 63 }
+        - name: resource
+          in: path
+          required: true
+          schema: { $ref: '#/components/schemas/NamespacedCollection' }
+        - $ref: '#/components/parameters/ReportCluster'
+        - $ref: '#/components/parameters/ResourceView'
+        - $ref: '#/components/parameters/ResourceLimit'
+        - $ref: '#/components/parameters/ResourceCursor'
+        - $ref: '#/components/parameters/ResourceName'
+        - $ref: '#/components/parameters/ResourceLabels'
+        - $ref: '#/components/parameters/ResourceUIDs'
+      responses:
+        '200': { $ref: '#/components/responses/ResourcePageResult' }
+        '400': { $ref: '#/components/responses/ReportError' }
+        '401': { $ref: '#/components/responses/ReportError' }
+        '403': { $ref: '#/components/responses/ReportError' }
+        '404': { $ref: '#/components/responses/ReportError' }
+        '410': { $ref: '#/components/responses/ReportError' }
+        default: { $ref: '#/components/responses/ReportError' }
+  /{resource}/{name}/_if-current:
+    delete:
+      tags: [Resources]
+      operationId: deleteClusterResourceIfCurrent
+      summary: Delete a reviewed cluster-scoped resource with Kubernetes UID and version preconditions
+      description: Requires cluster-wide access and the existing delete permission. Namespace deletion is excluded. Supply exactly the three documented query parameters. Never fall back to a name-only delete.
+      parameters:
+        - name: resource
+          in: path
+          required: true
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/ClusterCollection'
+              - not: { type: string, enum: [namespaces] }
+        - $ref: '#/components/parameters/DeleteObjectName'
+        - $ref: '#/components/parameters/ReportCluster'
+        - $ref: '#/components/parameters/DeleteUID'
+        - $ref: '#/components/parameters/DeleteVersion'
+      responses:
+        '200': { $ref: '#/components/responses/DeleteAccepted' }
+        '400': { $ref: '#/components/responses/ReportError' }
+        '401': { $ref: '#/components/responses/ReportError' }
+        '403': { $ref: '#/components/responses/ReportError' }
+        '404': { $ref: '#/components/responses/ReportError' }
+        '409': { $ref: '#/components/responses/DeleteConflict' }
+        default: { $ref: '#/components/responses/ReportError' }
+  /namespaces/{namespace}/{resource}/{name}/_if-current:
+    delete:
+      tags: [Resources]
+      operationId: deleteNamespacedResourceIfCurrent
+      summary: Delete a reviewed namespaced resource with Kubernetes UID and version preconditions
+      description: Requires the namespace grant and the existing delete permission. Supply exactly the three documented query parameters. Never fall back to a name-only delete.
+      parameters:
+        - name: namespace
+          in: path
+          required: true
+          schema: { type: string, minLength: 1, maxLength: 63 }
+        - name: resource
+          in: path
+          required: true
+          schema: { $ref: '#/components/schemas/NamespacedCollection' }
+        - $ref: '#/components/parameters/DeleteObjectName'
+        - $ref: '#/components/parameters/ReportCluster'
+        - $ref: '#/components/parameters/DeleteUID'
+        - $ref: '#/components/parameters/DeleteVersion'
+      responses:
+        '200': { $ref: '#/components/responses/DeleteAccepted' }
+        '400': { $ref: '#/components/responses/ReportError' }
+        '401': { $ref: '#/components/responses/ReportError' }
+        '403': { $ref: '#/components/responses/ReportError' }
+        '404': { $ref: '#/components/responses/ReportError' }
+        '409': { $ref: '#/components/responses/DeleteConflict' }
+        default: { $ref: '#/components/responses/ReportError' }
+  /ai/chat:
+    post:
+      tags: [AI]
+      summary: Stream a read-only conversation or a targeted workload investigation
+      description: |
+        Requires cluster-wide read access. For a targeted investigation supply clusterId,
+        namespace and investigate. Include the observed UID to reject a recreated object.
+        No tool, provider response or evidence link can submit a Kubernetes change.
+        Ordinary chat can pass conversation history and read-only tool results to the configured provider.
+      parameters:
+        - name: clusterId
+          in: query
+          description: Mandatory when investigate is present. Ordinary chat can use the active cluster.
+          schema: { type: string, minLength: 1 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ChatRequest' }
+            example:
+              namespace: default
+              investigate: { kind: Deployment, namespace: default, name: orders, uid: sample-uid }
+              messages: [{ role: user, content: Check the rollout }]
+              language: en
+      responses:
+        '200':
+          description: |
+            UTF-8 SSE stream. Parse the data field of each event as JSON. A targeted request emits
+            investigation (InvestigationReport), message (content with local evidence references)
+            and done (empty object). Missing sources and UID changes are reported in findings.
+            Ordinary chat can emit tool_call, tool_result and resources before message and done.
+            An error event carries a message and may terminate the stream without done.
+          content:
+            text/event-stream:
+              schema: { type: string }
+              x-investigation-event-schema: { $ref: '#/components/schemas/InvestigationReport' }
+        '400': { $ref: '#/components/responses/ReportError' }
+        '401': { $ref: '#/components/responses/ReportError' }
+        '403': { $ref: '#/components/responses/ReportError' }
+        '404': { $ref: '#/components/responses/ReportError' }
+  /compliance/reports:
+    get:
+      tags: [Reports]
+      operationId: complianceReports
+      summary: Read Trivy and Kyverno summaries
+      description: Reads existing namespaced reports. Check each source before treating an empty sample as clean.
+      parameters:
+        - $ref: '#/components/parameters/ReportCluster'
+        - $ref: '#/components/parameters/ReportNamespace'
+      responses:
+        '200':
+          description: Read Trivy and Kyverno summaries
+          headers:
+            Cache-Control:
+              schema: { type: string, example: no-store }
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Success'
+                  - type: object
+                    required: [data]
+                    properties:
+                      data: { $ref: '#/components/schemas/ComplianceReport' }
+        '400': { $ref: '#/components/responses/ReportError' }
+        '401': { $ref: '#/components/responses/ReportError' }
+        '403': { $ref: '#/components/responses/ReportError' }
+        '404': { $ref: '#/components/responses/ReportError' }
+        default: { $ref: '#/components/responses/ReportError' }
+
+  /logs/history:
+    post:
+      tags: [Reports]
+      operationId: queryLogHistory
+      summary: Query Loki history in one namespace
+      description: Searches retained streams even when the original Pod is gone. Inspect the state on HTTP 200. Do not persist search contents or log lines.
+      parameters:
+        - $ref: '#/components/parameters/ReportCluster'
+        - { name: namespace, in: query, required: true, schema: { type: string, minLength: 1, maxLength: 63 } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/LogHistoryQuery' }
+      responses:
+        '200':
+          description: Query Loki history in one namespace
+          headers:
+            Cache-Control:
+              schema: { type: string, example: no-store }
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Success'
+                  - type: object
+                    required: [data]
+                    properties:
+                      data: { $ref: '#/components/schemas/LogHistory' }
+        '400': { $ref: '#/components/responses/ReportError' }
+        '401': { $ref: '#/components/responses/ReportError' }
+        '403': { $ref: '#/components/responses/ReportError' }
+        '404': { $ref: '#/components/responses/ReportError' }
+        default: { $ref: '#/components/responses/ReportError' }
+
+  /storage/claims/{namespace}/{name}:
+    get:
+      tags: [Storage]
+      operationId: diagnoseClaim
+      summary: Inspect PVC bindings and snapshot capability
+      description: Namespace-limited callers receive a reduced projection. A supplied UID mismatch or concurrent claim change yields 409.
+      parameters:
+        - $ref: '#/components/parameters/ReportCluster'
+        - { name: namespace, in: path, required: true, schema: { type: string, minLength: 1, maxLength: 63 } }
+        - { name: name, in: path, required: true, schema: { type: string, minLength: 1, maxLength: 253 } }
+        - { name: uid, in: query, schema: { type: string } }
+      responses:
+        '200':
+          description: Inspect PVC bindings and snapshot capability
+          headers:
+            Cache-Control:
+              schema: { type: string, example: no-store }
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Success'
+                  - type: object
+                    required: [data]
+                    properties:
+                      data: { $ref: '#/components/schemas/ClaimDiagnosis' }
+        '400': { $ref: '#/components/responses/ReportError' }
+        '401': { $ref: '#/components/responses/ReportError' }
+        '403': { $ref: '#/components/responses/ReportError' }
+        '404': { $ref: '#/components/responses/ReportError' }
+        '409': { $ref: '#/components/responses/ReportError' }
+        '504': { $ref: '#/components/responses/ReportError' }
+        default: { $ref: '#/components/responses/ReportError' }
+
+  /storage/claims/{namespace}/{name}/snapshots/_preview:
+    post:
+      tags: [Storage]
+      operationId: previewVolumeSnapshot
+      summary: Dry-run a fixed VolumeSnapshot on the API server
+      description: Requires cluster-wide access and both diagnosis and creation permissions. Do not persist the confirmation ticket.
+      parameters:
+        - $ref: '#/components/parameters/ReportCluster'
+        - { name: namespace, in: path, required: true, schema: { type: string, minLength: 1, maxLength: 63 } }
+        - { name: name, in: path, required: true, schema: { type: string, minLength: 1, maxLength: 253 } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SnapshotRequest' }
+      responses:
+        '200':
+          description: Dry-run a fixed VolumeSnapshot on the API server
+          headers:
+            Cache-Control:
+              schema: { type: string, example: no-store }
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Success'
+                  - type: object
+                    required: [data]
+                    properties:
+                      data: { $ref: '#/components/schemas/SnapshotPreview' }
+        '400': { $ref: '#/components/responses/ReportError' }
+        '401': { $ref: '#/components/responses/ReportError' }
+        '403': { $ref: '#/components/responses/ReportError' }
+        '404': { $ref: '#/components/responses/ReportError' }
+        '409': { $ref: '#/components/responses/ReportError' }
+        '422': { $ref: '#/components/responses/ReportError' }
+        '429': { $ref: '#/components/responses/ReportError' }
+        '502': { $ref: '#/components/responses/ReportError' }
+        '504': { $ref: '#/components/responses/ReportError' }
+        default: { $ref: '#/components/responses/ReportError' }
+
+  /storage/claims/{namespace}/{name}/snapshots:
+    post:
+      tags: [Storage]
+      operationId: submitVolumeSnapshot
+      summary: Submit a previewed VolumeSnapshot
+      description: Use the same account and cluster. Single-instance confirmations require the original server process. The single-use ticket is consumed before revalidation. Read the claim again after errors or submission to verify snapshot status.
+      parameters:
+        - $ref: '#/components/parameters/ReportCluster'
+        - { name: namespace, in: path, required: true, schema: { type: string, minLength: 1, maxLength: 63 } }
+        - { name: name, in: path, required: true, schema: { type: string, minLength: 1, maxLength: 253 } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SnapshotConfirmation' }
+      responses:
+        '200':
+          description: Submit a previewed VolumeSnapshot
+          headers:
+            Cache-Control:
+              schema: { type: string, example: no-store }
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Success'
+                  - type: object
+                    required: [data]
+                    properties:
+                      data: { $ref: '#/components/schemas/SnapshotSubmission' }
+        '400': { $ref: '#/components/responses/ReportError' }
+        '401': { $ref: '#/components/responses/ReportError' }
+        '403': { $ref: '#/components/responses/ReportError' }
+        '404': { $ref: '#/components/responses/ReportError' }
+        '409': { $ref: '#/components/responses/ReportError' }
+        '422': { $ref: '#/components/responses/ReportError' }
+        '502': { $ref: '#/components/responses/ReportError' }
+        '504': { $ref: '#/components/responses/ReportError' }
+        default: { $ref: '#/components/responses/ReportError' }
+
+  /audit/maintenance:
+    get:
+      tags: [Audit]
+      operationId: auditMaintenance
+      summary: Inspect audit retention and delivery status
+      description: Administrators only. The retention cutoff is exclusive. Unfinished deliveries protect associated audit rows.
+      responses:
+        '200':
+          description: Inspect audit retention and delivery status
+          headers:
+            Cache-Control:
+              schema: { type: string, example: no-store }
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Success'
+                  - type: object
+                    required: [data]
+                    properties:
+                      data: { $ref: '#/components/schemas/AuditMaintenance' }
+        '401': { $ref: '#/components/responses/ReportError' }
+        '403': { $ref: '#/components/responses/ReportError' }
+        '503': { $ref: '#/components/responses/ReportError' }
+        default: { $ref: '#/components/responses/ReportError' }
+
+  /audit/deliveries/{id}/retry:
+    post:
+      tags: [Audit]
+      operationId: retryAuditDelivery
+      summary: Requeue one failed audit delivery
+      description: Administrators only. Reuses the original event ID and requires the same configured destination.
+      parameters:
+        - { name: id, in: path, required: true, description: Audit row ID, schema: { type: integer, minimum: 1 } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AuditRetryRequest' }
+      responses:
+        '200':
+          description: Requeue one failed audit delivery
+          headers:
+            Cache-Control:
+              schema: { type: string, example: no-store }
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Success'
+                  - type: object
+                    required: [data]
+                    properties:
+                      data: { $ref: '#/components/schemas/AuditRetryReceipt' }
+        '400': { $ref: '#/components/responses/ReportError' }
+        '401': { $ref: '#/components/responses/ReportError' }
+        '403': { $ref: '#/components/responses/ReportError' }
+        '409': { $ref: '#/components/responses/ReportError' }
+        '503': { $ref: '#/components/responses/ReportError' }
+        default: { $ref: '#/components/responses/ReportError' }
+
+  /audit/logs:
+    get:
+      tags: [Audit]
+      operationId: listAuditLogs
+      summary: List matching audit events, newest first
+      description: Administrator only. Filters are combined. Timestamps use inclusive RFC3339 bounds.
+      parameters:
+        - $ref: '#/components/parameters/AuditCluster'
+        - $ref: '#/components/parameters/AuditNamespace'
+        - $ref: '#/components/parameters/AuditObject'
+        - $ref: '#/components/parameters/AuditApproval'
+        - $ref: '#/components/parameters/AuditBatch'
+        - $ref: '#/components/parameters/AuditAction'
+        - $ref: '#/components/parameters/AuditUser'
+        - $ref: '#/components/parameters/DenialsOnly'
+        - name: start_time
+          in: query
+          required: false
+          schema: { type: string, format: date-time }
+        - name: end_time
+          in: query
+          required: false
+          schema: { type: string, format: date-time }
+        - name: page
+          in: query
+          schema: { type: integer, minimum: 1, default: 1 }
+        - name: page_size
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 100, default: 20 }
+      responses:
+        '200':
+          description: List matching audit events, newest first
+          headers:
+            Cache-Control:
+              schema: { type: string, example: no-store }
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Success'
+                  - type: object
+                    required: [data]
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/AuditPage'
+        '400':
+          $ref: '#/components/responses/ReportError'
+        '401':
+          $ref: '#/components/responses/ReportError'
+        '403':
+          $ref: '#/components/responses/ReportError'
+
+  /audit/report:
+    get:
+      tags: [Audit]
+      operationId: auditReport
+      summary: Count matching events and summarize the most recent 10000
+      description: Administrator only. Filters are combined. Timestamps use inclusive RFC3339 bounds.
+      parameters:
+        - $ref: '#/components/parameters/AuditCluster'
+        - $ref: '#/components/parameters/AuditNamespace'
+        - $ref: '#/components/parameters/AuditObject'
+        - $ref: '#/components/parameters/AuditApproval'
+        - $ref: '#/components/parameters/AuditBatch'
+        - $ref: '#/components/parameters/AuditAction'
+        - $ref: '#/components/parameters/AuditUser'
+        - $ref: '#/components/parameters/DenialsOnly'
+        - name: start_time
+          in: query
+          required: true
+          schema: { type: string, format: date-time }
+        - name: end_time
+          in: query
+          required: true
+          schema: { type: string, format: date-time }
+        - name: summary_only
+          in: query
+          schema: { type: boolean, default: false }
+          description: Skip event payloads and return an empty events array.
+      responses:
+        '200':
+          description: Count matching events and summarize the most recent 10000
+          headers:
+            Cache-Control:
+              schema: { type: string, example: no-store }
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Success'
+                  - type: object
+                    required: [data]
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/AuditReport'
+        '400':
+          $ref: '#/components/responses/ReportError'
+        '401':
+          $ref: '#/components/responses/ReportError'
+        '403':
+          $ref: '#/components/responses/ReportError'
+
+  /monitoring/inspection:
+    get:
+      tags: [Reports]
+      operationId: inspectClusterUpgrade
+      summary: Evaluate cluster upgrade risks
+      description: Requires cluster-wide read access. Missing evidence reduces coverage.
+      parameters:
+        - $ref: '#/components/parameters/ReportCluster'
+        - name: target
+          in: query
+          description: Kubernetes minor release. Defaults to the next minor when known.
+          schema: { type: string, pattern: '^v1[.][1-9][0-9]{0,2}$', example: v1.36 }
+      responses:
+        '200':
+          description: Read-only snapshot including availability information
+          headers:
+            Cache-Control:
+              schema: { type: string, example: no-store }
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Success'
+                  - type: object
+                    required: [data]
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/InspectionReport'
+        '400': { $ref: '#/components/responses/ReportError' }
+        '401': { $ref: '#/components/responses/ReportError' }
+        '403': { $ref: '#/components/responses/ReportError' }
+        '404': { $ref: '#/components/responses/ReportError' }
+        default: { $ref: '#/components/responses/ReportError' }
+
+  /monitoring/efficiency:
+    get:
+      tags: [Reports]
+      operationId: getResourceEfficiency
+      summary: Compare current requests with seven days of hourly samples
+      description: OpenCost and Prometheus are optional. Cluster cost pools are omitted from namespace totals.
+      parameters:
+        - $ref: '#/components/parameters/ReportCluster'
+        - $ref: '#/components/parameters/ReportNamespace'
+      responses:
+        '200':
+          description: Read-only snapshot including availability information
+          headers:
+            Cache-Control:
+              schema: { type: string, example: no-store }
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Success'
+                  - type: object
+                    required: [data]
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/EfficiencyReport'
+        '400': { $ref: '#/components/responses/ReportError' }
+        '401': { $ref: '#/components/responses/ReportError' }
+        '403': { $ref: '#/components/responses/ReportError' }
+        '404': { $ref: '#/components/responses/ReportError' }
+        default: { $ref: '#/components/responses/ReportError' }
+
+  /gitops/applications:
+    get:
+      tags: [Reports]
+      operationId: listArgoApplications
+      summary: Inspect application revisions, health and resource drift
+      description: The namespace filters Application objects. Restricted callers also need access to the local deployment namespace.
+      parameters:
+        - $ref: '#/components/parameters/ReportCluster'
+        - $ref: '#/components/parameters/ReportNamespace'
+      responses:
+        '200':
+          description: Read-only snapshot including availability information
+          headers:
+            Cache-Control:
+              schema: { type: string, example: no-store }
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Success'
+                  - type: object
+                    required: [data]
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/ArgoInventory'
+        '400': { $ref: '#/components/responses/ReportError' }
+        '401': { $ref: '#/components/responses/ReportError' }
+        '403': { $ref: '#/components/responses/ReportError' }
+        '404': { $ref: '#/components/responses/ReportError' }
+        default: { $ref: '#/components/responses/ReportError' }
+
+  /topology/service:
+    get:
+      tags: [Reports]
+      operationId: diagnoseService
+      summary: Check routes, ports, EndpointSlices and selected Pods
+      description: Reads one namespace. Optional Hubble samples require cluster-wide access and describe inbound Pod traffic.
+      parameters:
+        - $ref: '#/components/parameters/ReportCluster'
+        - name: namespace
+          in: query
+          required: true
+          schema: { type: string, minLength: 1, maxLength: 63 }
+        - name: service
+          in: query
+          required: true
+          schema: { type: string, minLength: 1, maxLength: 63 }
+      responses:
+        '200':
+          description: Read-only snapshot including availability information
+          headers:
+            Cache-Control:
+              schema: { type: string, example: no-store }
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Success'
+                  - type: object
+                    required: [data]
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/ServiceDiagnostics'
+        '400': { $ref: '#/components/responses/ReportError' }
+        '401': { $ref: '#/components/responses/ReportError' }
+        '403': { $ref: '#/components/responses/ReportError' }
+        '404': { $ref: '#/components/responses/ReportError' }
+        default: { $ref: '#/components/responses/ReportError' }
+
   /auth/login:
     post:
       tags:
         - Authentication
-      summary: User login
-      description: Authenticate user with username and password
+      operationId: passwordLogin
+      security: []
+      summary: Sign in or start two-step verification
+      description: Only a response containing a token creates a session. Do not cache credentials or the single-use MFA challenge.
       requestBody:
         required: true
         content:
@@ -246,16 +3505,18 @@ paths:
               $ref: '#/components/schemas/LoginRequest'
       responses:
         '200':
-          description: Login successful
+          description: Session created or second factor required
           content:
             application/json:
               schema:
                 allOf:
                   - $ref: '#/components/schemas/Success'
                   - type: object
+                    required: [data]
                     properties:
                       data:
                         $ref: '#/components/schemas/LoginResponse'
+        '400': { $ref: '#/components/responses/AuthError' }
         '401':
           description: Authentication failed
           content:
@@ -263,12 +3524,245 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
 
+  /auth/mfa/verify:
+    post:
+      tags: [Authentication]
+      operationId: verifyAuthenticator
+      summary: Complete a password sign-in with a single-use challenge
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: '#/components/schemas/AuthenticatorCode'
+                - type: object
+                  required: [mfa_token]
+                  properties:
+                    mfa_token: { type: string, minLength: 1, writeOnly: true }
+      responses:
+        '200': { $ref: '#/components/responses/SignedIn' }
+        '400': { $ref: '#/components/responses/AuthError' }
+        '401': { $ref: '#/components/responses/AuthError' }
+
+  /auth/mfa/setup:
+    post:
+      tags: [Authentication]
+      operationId: beginAuthenticatorSetup
+      summary: Start a five-minute setup for the current session
+      responses:
+        '200':
+          description: Confidential enrollment data. Generate any QR code locally. Enabled authenticators cannot be overwritten.
+          headers:
+            Cache-Control:
+              schema: { type: string, example: no-store }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [code, data]
+                properties:
+                  code: { type: integer, enum: [200] }
+                  data:
+                    type: object
+                    required: [secret, url]
+                    properties:
+                      secret: { type: string, description: Base32 key }
+                      url: { type: string, format: uri, description: Authenticator setup URI }
+        '400': { $ref: '#/components/responses/AuthError' }
+        '401': { $ref: '#/components/responses/AuthError' }
+        '403': { $ref: '#/components/responses/AuthError' }
+
+  /auth/mfa/enable:
+    post:
+      tags: [Authentication]
+      operationId: enableAuthenticator
+      summary: Verify the pending key and enable two-step sign-in
+      requestBody: { $ref: '#/components/requestBodies/AuthenticatorCode' }
+      responses:
+        '200': { $ref: '#/components/responses/AccountChanged' }
+        '400': { $ref: '#/components/responses/AuthError' }
+        '401': { $ref: '#/components/responses/AuthError' }
+        '403': { $ref: '#/components/responses/AuthError' }
+
+  /auth/mfa/disable:
+    post:
+      tags: [Authentication]
+      operationId: disableAuthenticator
+      summary: Disable two-step sign-in with a current code
+      requestBody: { $ref: '#/components/requestBodies/AuthenticatorCode' }
+      responses:
+        '200': { $ref: '#/components/responses/AccountChanged' }
+        '400': { $ref: '#/components/responses/AuthError' }
+        '401': { $ref: '#/components/responses/AuthError' }
+        '403': { $ref: '#/components/responses/AuthError' }
+
+  /auth/change-password:
+    post:
+      tags: [Authentication]
+      operationId: changeInitialPassword
+      summary: Change the current password and revoke all sessions
+      requestBody: { $ref: '#/components/requestBodies/PasswordChange' }
+      responses:
+        '200': { $ref: '#/components/responses/AccountChanged' }
+        '400': { $ref: '#/components/responses/AuthError' }
+        '401': { $ref: '#/components/responses/AuthError' }
+        '403': { $ref: '#/components/responses/AuthError' }
+
+  /profile/password:
+    put:
+      tags: [Authentication]
+      operationId: changeProfilePassword
+      summary: Change the current password and revoke all sessions
+      requestBody: { $ref: '#/components/requestBodies/PasswordChange' }
+      responses:
+        '200': { $ref: '#/components/responses/AccountChanged' }
+        '400': { $ref: '#/components/responses/AuthError' }
+        '401': { $ref: '#/components/responses/AuthError' }
+        '403': { $ref: '#/components/responses/AuthError' }
+
+  /auth/logout:
+    post:
+      tags: [Authentication]
+      operationId: signOut
+      summary: Revoke all of the current account sessions
+      responses:
+        '200': { $ref: '#/components/responses/AccountChanged' }
+        '401': { $ref: '#/components/responses/AuthError' }
+        '403': { $ref: '#/components/responses/AuthError' }
+        '503': { $ref: '#/components/responses/AuthError' }
+
+  /profile:
+    get:
+      tags: [Authentication]
+      operationId: readCurrentProfile
+      summary: Read account details and authenticator status
+      responses:
+        '200':
+          description: The current account and roles
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Success'
+                  - type: object
+                    required: [data]
+                    properties:
+                      data: { $ref: '#/components/schemas/AccountProfile' }
+        '401': { $ref: '#/components/responses/AuthError' }
+        '403': { $ref: '#/components/responses/AuthError' }
+        '500': { $ref: '#/components/responses/AuthError' }
+
+  /auth/passkey/register/begin:
+    post:
+      tags: [Authentication]
+      operationId: beginPasskeyRegistration
+      summary: Start passkey registration
+      responses:
+        '200': { $ref: '#/components/responses/BeginWebAuthn' }
+        '400': { $ref: '#/components/responses/AuthError' }
+        '401': { $ref: '#/components/responses/AuthError' }
+        '403': { $ref: '#/components/responses/AuthError' }
+
+  /auth/passkey/register/finish:
+    post:
+      tags: [Authentication]
+      operationId: finishPasskeyRegistration
+      summary: Finish passkey registration
+      parameters:
+        - { $ref: '#/components/parameters/PasskeySession' }
+      requestBody: { $ref: '#/components/requestBodies/PasskeyCredential' }
+      responses:
+        '200': { $ref: '#/components/responses/AccountChanged' }
+        '400': { $ref: '#/components/responses/AuthError' }
+        '401': { $ref: '#/components/responses/AuthError' }
+        '403': { $ref: '#/components/responses/AuthError' }
+
+  /auth/passkey/login/begin:
+    post:
+      tags: [Authentication]
+      operationId: beginPasskeyLogin
+      summary: Start passkey login
+      security: []
+      responses:
+        '200': { $ref: '#/components/responses/BeginWebAuthn' }
+        '400': { $ref: '#/components/responses/AuthError' }
+
+  /auth/passkey/login/finish:
+    post:
+      tags: [Authentication]
+      operationId: finishPasskeyLogin
+      summary: Finish passkey login
+      security: []
+      parameters:
+        - { $ref: '#/components/parameters/PasskeySession' }
+      requestBody: { $ref: '#/components/requestBodies/PasskeyCredential' }
+      responses:
+        '200': { $ref: '#/components/responses/SignedIn' }
+        '401': { $ref: '#/components/responses/AuthError' }
+
+  /auth/passkeys:
+    get:
+      tags: [Authentication]
+      operationId: listCurrentPasskeys
+      summary: List registered passkeys for the current account
+      responses:
+        '200':
+          description: Only local IDs and registration times
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [code, data]
+                properties:
+                  code: { type: integer, enum: [200] }
+                  data:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, created_at]
+                      additionalProperties: false
+                      properties:
+                        id: { type: integer, minimum: 1 }
+                        created_at: { type: string, format: date-time }
+        '400': { $ref: '#/components/responses/AuthError' }
+        '401': { $ref: '#/components/responses/AuthError' }
+        '403': { $ref: '#/components/responses/AuthError' }
+
+  /auth/passkeys/{id}:
+    delete:
+      tags: [Authentication]
+      operationId: removeCurrentPasskey
+      summary: Remove a passkey belonging to the current account
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: integer, minimum: 1 } }
+      responses:
+        '200': { $ref: '#/components/responses/AccountChanged' }
+        '400': { $ref: '#/components/responses/AuthError' }
+        '401': { $ref: '#/components/responses/AuthError' }
+        '403': { $ref: '#/components/responses/AuthError' }
+        '404': { $ref: '#/components/responses/AuthError' }
+
+  /auth/admin/users/{id}/reset-mfa:
+    post:
+      tags: [Authentication]
+      operationId: resetUserAuthenticator
+      summary: Clear an authenticator and revoke sessions as administrator
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: integer, minimum: 1 } }
+      responses:
+        '200': { $ref: '#/components/responses/AccountChanged' }
+        '400': { $ref: '#/components/responses/AuthError' }
+        '401': { $ref: '#/components/responses/AuthError' }
+        '403': { $ref: '#/components/responses/AuthError' }
+
   /auth/profile:
     get:
       tags:
         - Authentication
-      summary: Get user profile
-      description: Get current user profile information
+      summary: Read the legacy profile
+      description: Returns username and roles. Use /profile for account and authenticator settings.
       security:
         - BearerAuth: []
       responses:
@@ -282,7 +3776,11 @@ paths:
                   - type: object
                     properties:
                       data:
-                        $ref: '#/components/schemas/User'
+                        type: object
+                        required: [username, roles]
+                        properties:
+                          username: { type: string }
+                          roles: { type: array, items: { type: string } }
         '401':
           description: Unauthorized
           content:
@@ -667,6 +4165,12 @@ paths:
                 $ref: '#/components/schemas/Error'
 
 tags:
+  - name: AI
+    description: Read-only chat and targeted workload evidence
+  - name: Audit
+    description: Audit searches, retention and delivery
+  - name: Storage
+    description: Claim binding diagnostics and confirmed CSI snapshot requests
   - name: Authentication
     description: User authentication and authorization
   - name: Clusters
@@ -675,3 +4179,5 @@ tags:
     description: Kubernetes API proxy operations
   - name: Node Metrics
     description: Node monitoring and metrics operations
+  - name: Reports
+    description: Read-only cluster, cost, GitOps, compliance, log and service diagnostics

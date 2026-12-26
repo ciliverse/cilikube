@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
+	"slices"
 	"sort"
 	"sync"
 	"time"
@@ -26,14 +27,19 @@ type MemoryStore struct {
 	auditLogs      []*AuditLog
 	environments   map[string]*Environment
 	accessGrants   map[uint]*AccessGrant
+	scopedUsers    map[uint]bool
 	navPolicies    map[string]*RoleNavPolicy // key: role name
 	webauthnCreds  map[uint][]*WebAuthnCredential
+
+	sessions       map[string]*UserSession
+	sessionsByUser map[uint][]string
 
 	// ID generators
 	nextUserID     uint
 	nextRoleID     uint
 	nextAuditLogID uint
 	nextGrantID    uint
+	nextPasskeyID  uint
 
 	mutex sync.RWMutex
 }
@@ -42,6 +48,8 @@ type MemoryStore struct {
 func NewMemoryStore() Store {
 	store := &MemoryStore{
 		clusters:       make(map[string]*Cluster),
+		sessions:       make(map[string]*UserSession),
+		sessionsByUser: make(map[uint][]string),
 		users:          make(map[uint]*User),
 		usersByName:    make(map[string]*User),
 		usersByEmail:   make(map[string]*User),
@@ -52,6 +60,7 @@ func NewMemoryStore() Store {
 		auditLogs:      make([]*AuditLog, 0),
 		environments:   make(map[string]*Environment),
 		accessGrants:   make(map[uint]*AccessGrant),
+		scopedUsers:    make(map[uint]bool),
 		navPolicies:    make(map[string]*RoleNavPolicy),
 		webauthnCreds:  make(map[uint][]*WebAuthnCredential),
 		nextUserID:     1,
@@ -224,7 +233,10 @@ func (s *MemoryStore) DeleteClusterByID(id string) error {
 func (s *MemoryStore) CreateUser(user *User) error {
 	s.mutex.Lock()
 	defer s.mutex.Unlock()
+	return s.createUserLocked(user)
+}
 
+func (s *MemoryStore) createUserLocked(user *User) error {
 	// Check if username already exists
 	if _, exists := s.usersByName[user.Username]; exists {
 		return fmt.Errorf("username '%s' already exists", user.Username)
@@ -304,7 +316,59 @@ func (s *MemoryStore) GetUserByEmail(email string) (*User, error) {
 	return &userCopy, nil
 }
 
-// UpdateUser implements UserStore interface
+// Both memory backends maintain three indexes pointing to the same copy.
+// Validate all uniqueness constraints before changing any of them.
+func replaceMemoryUser(byID map[uint]*User, byName, byEmail map[string]*User, previous, next *User) error {
+	if !previous.UpdatedAt.Equal(next.UpdatedAt) {
+		return fmt.Errorf("account changed, refresh before updating")
+	}
+	if other := byName[next.Username]; other != nil && other.ID != next.ID {
+		return fmt.Errorf("username '%s' already exists", next.Username)
+	}
+	if other := byEmail[next.Email]; other != nil && other.ID != next.ID {
+		return fmt.Errorf("email '%s' already exists", next.Email)
+	}
+	delete(byName, previous.Username)
+	delete(byEmail, previous.Email)
+	next.UpdatedAt = time.Now()
+	snapshot := *next
+	snapshot.LastLoginAt = previous.LastLoginAt
+	snapshot.TOTPEnabled, snapshot.TOTPSecret = previous.TOTPEnabled, previous.TOTPSecret
+	byID[next.ID], byName[next.Username], byEmail[next.Email] = &snapshot, &snapshot, &snapshot
+	return nil
+}
+
+func updateLoginTime(user *User, at time.Time) error {
+	if user == nil || !user.IsActive {
+		return fmt.Errorf("account unavailable")
+	}
+	user.LastLoginAt = &at
+	return nil
+}
+
+func updateMemoryTOTP(current, next *User) error {
+	if current == nil || !current.IsActive || !current.UpdatedAt.Equal(next.UpdatedAt) {
+		return fmt.Errorf("account changed, refresh before updating authenticator")
+	}
+	current.TOTPSecret = next.TOTPSecret
+	current.TOTPEnabled = next.TOTPEnabled
+	current.UpdatedAt = time.Now()
+	next.UpdatedAt = current.UpdatedAt
+	return nil
+}
+
+func (s *MemoryStore) UpdateLoginTime(id uint, at time.Time) error {
+	s.mutex.Lock()
+	defer s.mutex.Unlock()
+	return updateLoginTime(s.users[id], at)
+}
+
+func (s *MemoryStore) UpdateTOTP(user *User) error {
+	s.mutex.Lock()
+	defer s.mutex.Unlock()
+	return updateMemoryTOTP(s.users[user.ID], user)
+}
+
 func (s *MemoryStore) UpdateUser(user *User) error {
 	s.mutex.Lock()
 	defer s.mutex.Unlock()
@@ -314,30 +378,7 @@ func (s *MemoryStore) UpdateUser(user *User) error {
 		return fmt.Errorf("user with ID %d not found", user.ID)
 	}
 
-	// Check if username is being changed and if it conflicts
-	if user.Username != existingUser.Username {
-		if _, exists := s.usersByName[user.Username]; exists {
-			return fmt.Errorf("username '%s' already exists", user.Username)
-		}
-		delete(s.usersByName, existingUser.Username)
-		s.usersByName[user.Username] = user
-	}
-
-	// Check if email is being changed and if it conflicts
-	if user.Email != existingUser.Email {
-		if _, exists := s.usersByEmail[user.Email]; exists {
-			return fmt.Errorf("email '%s' already exists", user.Email)
-		}
-		delete(s.usersByEmail, existingUser.Email)
-		s.usersByEmail[user.Email] = user
-	}
-
-	// Update user
-	updatedUser := *user
-	updatedUser.UpdatedAt = time.Now()
-	s.users[user.ID] = &updatedUser
-
-	return nil
+	return replaceMemoryUser(s.users, s.usersByName, s.usersByEmail, existingUser, user)
 }
 
 // DeleteUser implements UserStore interface
@@ -357,6 +398,7 @@ func (s *MemoryStore) DeleteUser(id uint) error {
 
 	// Remove user roles
 	delete(s.userRoles, id)
+	delete(s.webauthnCreds, id)
 
 	// Remove OAuth providers
 	for key := range s.oauthProviders {
@@ -493,20 +535,16 @@ func (s *MemoryStore) DeleteRole(id uint) error {
 		return fmt.Errorf("role with ID %d not found", id)
 	}
 
-	// Remove from indexes
+	if role.IsSystem {
+		return ErrRoleConflict
+	}
+	for _, roleIDs := range s.userRoles {
+		if slices.Contains(roleIDs, id) {
+			return ErrRoleConflict
+		}
+	}
 	delete(s.roles, id)
 	delete(s.rolesByName, role.Name)
-
-	// Remove role from all users
-	for userID, roleIDs := range s.userRoles {
-		newRoleIDs := make([]uint, 0)
-		for _, roleID := range roleIDs {
-			if roleID != id {
-				newRoleIDs = append(newRoleIDs, roleID)
-			}
-		}
-		s.userRoles[userID] = newRoleIDs
-	}
 
 	return nil
 }
@@ -766,9 +804,10 @@ func (s *MemoryStore) CreateAuditLog(log *AuditLog) error {
 	s.mutex.Lock()
 	defer s.mutex.Unlock()
 
-	// Create new audit log
+	log.ID = s.nextAuditLogID
+	s.nextAuditLogID++
+	log.CreatedAt = time.Now()
 	newLog := *log
-	newLog.CreatedAt = time.Now()
 
 	s.auditLogs = append(s.auditLogs, &newLog)
 	return nil
@@ -776,60 +815,12 @@ func (s *MemoryStore) CreateAuditLog(log *AuditLog) error {
 
 // GetAuditLogsByUserID implements AuditLogStore interface
 func (s *MemoryStore) GetAuditLogsByUserID(userID uint, offset, limit int) ([]*AuditLog, int64, error) {
-	s.mutex.RLock()
-	defer s.mutex.RUnlock()
-
-	// Filter logs by user ID
-	userLogs := make([]*AuditLog, 0)
-	for _, log := range s.auditLogs {
-		if log.UserID != nil && *log.UserID == userID {
-			logCopy := *log
-			userLogs = append(userLogs, &logCopy)
-		}
-	}
-
-	total := int64(len(userLogs))
-
-	// Apply pagination
-	start := offset
-	end := offset + limit
-	if start > len(userLogs) {
-		return []*AuditLog{}, total, nil
-	}
-	if end > len(userLogs) {
-		end = len(userLogs)
-	}
-
-	return userLogs[start:end], total, nil
+	return s.QueryAuditLogs(AuditLogQuery{UserID: &userID, Offset: offset, Limit: limit})
 }
 
 // GetAuditLogsByAction implements AuditLogStore interface
 func (s *MemoryStore) GetAuditLogsByAction(action string, offset, limit int) ([]*AuditLog, int64, error) {
-	s.mutex.RLock()
-	defer s.mutex.RUnlock()
-
-	// Filter logs by action
-	actionLogs := make([]*AuditLog, 0)
-	for _, log := range s.auditLogs {
-		if log.Action == action {
-			logCopy := *log
-			actionLogs = append(actionLogs, &logCopy)
-		}
-	}
-
-	total := int64(len(actionLogs))
-
-	// Apply pagination
-	start := offset
-	end := offset + limit
-	if start > len(actionLogs) {
-		return []*AuditLog{}, total, nil
-	}
-	if end > len(actionLogs) {
-		end = len(actionLogs)
-	}
-
-	return actionLogs[start:end], total, nil
+	return s.QueryAuditLogs(AuditLogQuery{Action: action, Offset: offset, Limit: limit})
 }
 
 // ListAuditLogs implements AuditLogStore interface
@@ -841,43 +832,7 @@ func (s *MemoryStore) ListAuditLogs(offset, limit int) ([]*AuditLog, int64, erro
 func (s *MemoryStore) QueryAuditLogs(q AuditLogQuery) ([]*AuditLog, int64, error) {
 	s.mutex.RLock()
 	defer s.mutex.RUnlock()
-
-	filtered := make([]*AuditLog, 0, len(s.auditLogs))
-	for _, log := range s.auditLogs {
-		if q.UserID != nil && (log.UserID == nil || *log.UserID != *q.UserID) {
-			continue
-		}
-		if q.Action != "" && log.Action != q.Action {
-			continue
-		}
-		if q.StartTime != nil && log.CreatedAt.Before(*q.StartTime) {
-			continue
-		}
-		if q.EndTime != nil && log.CreatedAt.After(*q.EndTime) {
-			continue
-		}
-		logCopy := *log
-		filtered = append(filtered, &logCopy)
-	}
-
-	// Newest first
-	for i, j := 0, len(filtered)-1; i < j; i, j = i+1, j-1 {
-		filtered[i], filtered[j] = filtered[j], filtered[i]
-	}
-
-	total := int64(len(filtered))
-	start := q.Offset
-	end := q.Offset + q.Limit
-	if q.Limit <= 0 {
-		end = start + 20
-	}
-	if start > len(filtered) {
-		return []*AuditLog{}, total, nil
-	}
-	if end > len(filtered) {
-		end = len(filtered)
-	}
-	return filtered[start:end], total, nil
+	return q.memoryPage(s.auditLogs)
 }
 
 // === MemoryStore Management Methods ===
@@ -922,12 +877,13 @@ func (s *MemoryStore) Initialize() error {
 
 	// Create default admin user
 	adminUser := &User{
-		Username:      "admin",
-		Email:         "admin@cilikube.com",
-		PasswordHash:  "12345678", // Will be hashed
-		DisplayName:   "System Administrator",
-		IsActive:      true,
-		EmailVerified: true,
+		Username:           "admin",
+		Email:              "admin@cilikube.com",
+		PasswordHash:       "12345678", // Will be hashed
+		DisplayName:        "System Administrator",
+		IsActive:           true,
+		EmailVerified:      true,
+		MustChangePassword: true,
 	}
 
 	if err := s.createUserInternal(adminUser); err != nil {
@@ -1042,6 +998,7 @@ func (s *MemoryStore) CreateLoginAttempt(attempt *LoginAttempt) error {
 	}
 
 	auditLog := &AuditLog{
+		ID:         s.nextAuditLogID,
 		UserID:     attempt.UserID,
 		Action:     action,
 		Resource:   "user",
@@ -1052,6 +1009,7 @@ func (s *MemoryStore) CreateLoginAttempt(attempt *LoginAttempt) error {
 		CreatedAt:  attempt.CreatedAt,
 	}
 
+	s.nextAuditLogID++
 	s.auditLogs = append(s.auditLogs, auditLog)
 	return nil
 }
@@ -1149,26 +1107,27 @@ func (s *MemoryStore) CleanupOldLoginAttempts(before time.Time) error {
 
 // === MemoryStore UserSession Methods ===
 
-// In-memory session storage
-var memoryUserSessions = make(map[string]*UserSession)
-var memoryUserSessionsByUser = make(map[uint][]string)
-
 // CreateUserSession implements UserSessionStore interface
 func (s *MemoryStore) CreateUserSession(session *UserSession) error {
 	s.mutex.Lock()
 	defer s.mutex.Unlock()
+	return s.createUserSessionLocked(session)
+}
 
-	// Store session
+func (s *MemoryStore) createUserSessionLocked(session *UserSession) error {
+	if _, exists := s.sessions[session.SessionID]; exists {
+		return fmt.Errorf("session already exists")
+	}
 	sessionCopy := *session
 	sessionCopy.CreatedAt = time.Now()
 	sessionCopy.LastSeen = time.Now()
 	sessionCopy.IsActive = true
 
-	memoryUserSessions[session.SessionID] = &sessionCopy
+	s.sessions[session.SessionID] = &sessionCopy
 
 	// Add to user sessions index
-	userSessions := memoryUserSessionsByUser[session.UserID]
-	memoryUserSessionsByUser[session.UserID] = append(userSessions, session.SessionID)
+	userSessions := s.sessionsByUser[session.UserID]
+	s.sessionsByUser[session.UserID] = append(userSessions, session.SessionID)
 
 	return nil
 }
@@ -1178,7 +1137,7 @@ func (s *MemoryStore) GetUserSession(sessionID string) (*UserSession, error) {
 	s.mutex.RLock()
 	defer s.mutex.RUnlock()
 
-	session, exists := memoryUserSessions[sessionID]
+	session, exists := s.sessions[sessionID]
 	if !exists {
 		return nil, fmt.Errorf("session not found")
 	}
@@ -1192,12 +1151,13 @@ func (s *MemoryStore) UpdateUserSession(session *UserSession) error {
 	s.mutex.Lock()
 	defer s.mutex.Unlock()
 
-	if _, exists := memoryUserSessions[session.SessionID]; !exists {
+	current, exists := s.sessions[session.SessionID]
+	if !exists || current.UserID != session.UserID || !current.IsActive {
 		return fmt.Errorf("session not found")
 	}
-
-	sessionCopy := *session
-	memoryUserSessions[session.SessionID] = &sessionCopy
+	if session.LastSeen.After(current.LastSeen) {
+		current.LastSeen = session.LastSeen
+	}
 	return nil
 }
 
@@ -1206,23 +1166,23 @@ func (s *MemoryStore) DeleteUserSession(sessionID string) error {
 	s.mutex.Lock()
 	defer s.mutex.Unlock()
 
-	session, exists := memoryUserSessions[sessionID]
+	session, exists := s.sessions[sessionID]
 	if !exists {
 		return nil // Already deleted
 	}
 
 	// Remove from main storage
-	delete(memoryUserSessions, sessionID)
+	delete(s.sessions, sessionID)
 
 	// Remove from user index
-	userSessions := memoryUserSessionsByUser[session.UserID]
+	userSessions := s.sessionsByUser[session.UserID]
 	newUserSessions := make([]string, 0)
 	for _, id := range userSessions {
 		if id != sessionID {
 			newUserSessions = append(newUserSessions, id)
 		}
 	}
-	memoryUserSessionsByUser[session.UserID] = newUserSessions
+	s.sessionsByUser[session.UserID] = newUserSessions
 
 	return nil
 }
@@ -1232,11 +1192,11 @@ func (s *MemoryStore) GetUserSessions(userID uint) ([]*UserSession, error) {
 	s.mutex.RLock()
 	defer s.mutex.RUnlock()
 
-	sessionIDs := memoryUserSessionsByUser[userID]
+	sessionIDs := s.sessionsByUser[userID]
 	sessions := make([]*UserSession, 0, len(sessionIDs))
 
 	for _, sessionID := range sessionIDs {
-		if session, exists := memoryUserSessions[sessionID]; exists && session.IsActive {
+		if session, exists := s.sessions[sessionID]; exists && session.IsActive {
 			sessionCopy := *session
 			sessions = append(sessions, &sessionCopy)
 		}
@@ -1250,13 +1210,31 @@ func (s *MemoryStore) DeleteUserSessions(userID uint) error {
 	s.mutex.Lock()
 	defer s.mutex.Unlock()
 
-	sessionIDs := memoryUserSessionsByUser[userID]
-	for _, sessionID := range sessionIDs {
-		delete(memoryUserSessions, sessionID)
-	}
-	delete(memoryUserSessionsByUser, userID)
-
+	s.deleteUserSessionsLocked(userID)
 	return nil
+}
+
+func (s *MemoryStore) deleteUserSessionsLocked(userID uint) int64 {
+	sessionIDs := s.sessionsByUser[userID]
+	for _, sessionID := range sessionIDs {
+		delete(s.sessions, sessionID)
+	}
+	delete(s.sessionsByUser, userID)
+	return int64(len(sessionIDs))
+}
+
+func (s *MemoryStore) ChangePasswordAndRevokeSessions(user *User) (int64, error) {
+	s.mutex.Lock()
+	defer s.mutex.Unlock()
+	current := s.users[user.ID]
+	if current == nil || !current.IsActive || !current.UpdatedAt.Equal(user.UpdatedAt) {
+		return 0, fmt.Errorf("account changed, refresh before updating password")
+	}
+	current.PasswordHash = user.PasswordHash
+	current.MustChangePassword = false
+	current.UpdatedAt = time.Now()
+	user.MustChangePassword, user.UpdatedAt = false, current.UpdatedAt
+	return s.deleteUserSessionsLocked(user.ID), nil
 }
 
 // CleanupExpiredSessions implements UserSessionStore interface
@@ -1266,7 +1244,7 @@ func (s *MemoryStore) CleanupExpiredSessions(before time.Time) error {
 
 	// Find expired sessions
 	expiredSessions := make([]string, 0)
-	for sessionID, session := range memoryUserSessions {
+	for sessionID, session := range s.sessions {
 		if session.ExpiresAt.Before(before) || !session.IsActive {
 			expiredSessions = append(expiredSessions, sessionID)
 		}
@@ -1274,18 +1252,18 @@ func (s *MemoryStore) CleanupExpiredSessions(before time.Time) error {
 
 	// Remove expired sessions
 	for _, sessionID := range expiredSessions {
-		session := memoryUserSessions[sessionID]
-		delete(memoryUserSessions, sessionID)
+		session := s.sessions[sessionID]
+		delete(s.sessions, sessionID)
 
 		// Remove from user index
-		userSessions := memoryUserSessionsByUser[session.UserID]
+		userSessions := s.sessionsByUser[session.UserID]
 		newUserSessions := make([]string, 0)
 		for _, id := range userSessions {
 			if id != sessionID {
 				newUserSessions = append(newUserSessions, id)
 			}
 		}
-		memoryUserSessionsByUser[session.UserID] = newUserSessions
+		s.sessionsByUser[session.UserID] = newUserSessions
 	}
 
 	return nil
@@ -1373,6 +1351,10 @@ func (s *MemoryStore) CreateAccessGrant(g *AccessGrant) error {
 	s.nextGrantID++
 	cp := *g
 	s.accessGrants[g.ID] = &cp
+	if s.scopedUsers == nil {
+		s.scopedUsers = map[uint]bool{}
+	}
+	s.scopedUsers[g.UserID] = true
 	return nil
 }
 
@@ -1446,4 +1428,18 @@ func (s *MemoryStore) UpsertRoleNavPolicy(p *RoleNavPolicy) error {
 	cp.UpdatedAt = time.Now()
 	s.navPolicies[cp.RoleName] = &cp
 	return nil
+}
+
+func (s *MemoryStore) EffectiveGrants(user uint) ([]AccessGrant, bool, error) {
+	s.mutex.RLock()
+	defer s.mutex.RUnlock()
+	var out []AccessGrant
+	for _, g := range s.accessGrants {
+		if g.UserID == user {
+			v := *g
+			v.Source = "direct"
+			out = append(out, v)
+		}
+	}
+	return out, s.scopedUsers[user] || len(out) > 0, nil
 }

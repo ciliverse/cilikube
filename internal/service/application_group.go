@@ -10,8 +10,10 @@ import (
 
 // ApplicationRef is a related Kubernetes object shown on the application page.
 type ApplicationRef struct {
-	Kind string `json:"kind"`
-	Name string `json:"name"`
+	Kind     string `json:"kind"`
+	Name     string `json:"name"`
+	Via      string `json:"via"`
+	Revision string `json:"revision,omitempty"`
 }
 
 // Application is a view object (not persisted): workloads grouped by app label.
@@ -42,17 +44,22 @@ func GroupApplications(deploys []appsv1.Deployment, svcs []corev1.Service, ings 
 		return a
 	}
 
+	severity := map[string]int{TLUnknown: 0, TLHealthy: 1, TLRolling: 2, TLDegraded: 3, TLUnhealthy: 4}
 	for i := range deploys {
 		d := deploys[i]
 		name := TimelineAppGroup(d.Labels)
+		via := "label"
 		if name == "_ungrouped" {
+			via = "name"
 			name = d.Name
 		}
 		a := ensure(d.Namespace, name)
-		a.Deployments = append(a.Deployments, ApplicationRef{Kind: "Deployment", Name: d.Name})
+		a.Deployments = append(a.Deployments, ApplicationRef{Kind: "Deployment", Name: d.Name, Via: via, Revision: d.Annotations["deployment.kubernetes.io/revision"]})
 		st, reason := ClassifyDeploymentStatus(&d)
-		a.Status = st
-		a.Reason = reason
+		if severity[st] > severity[a.Status] {
+			a.Status = st
+			a.Reason = d.Name + " · " + reason
+		}
 		if d.Spec.Replicas != nil {
 			a.Replicas += *d.Spec.Replicas
 		}
@@ -72,14 +79,16 @@ func GroupApplications(deploys []appsv1.Deployment, svcs []corev1.Service, ings 
 	for i := range svcs {
 		s := svcs[i]
 		name := TimelineAppGroup(s.Labels)
+		via := "label"
 		if name == "_ungrouped" {
+			via = "selector"
 			name = matchServiceToApp(apps, s)
 		}
 		if name == "" {
 			continue
 		}
 		a := ensure(s.Namespace, name)
-		a.Services = append(a.Services, ApplicationRef{Kind: "Service", Name: s.Name})
+		a.Services = append(a.Services, ApplicationRef{Kind: "Service", Name: s.Name, Via: via})
 	}
 
 	svcToApp := map[key]string{}
@@ -92,14 +101,16 @@ func GroupApplications(deploys []appsv1.Deployment, svcs []corev1.Service, ings 
 	for i := range ings {
 		ing := ings[i]
 		name := TimelineAppGroup(ing.Labels)
+		via := "label"
 		if name == "_ungrouped" {
+			via = "backend"
 			name = matchIngressToApp(svcToApp, ing)
 		}
 		if name == "" {
 			continue
 		}
 		a := ensure(ing.Namespace, name)
-		a.Ingresses = append(a.Ingresses, ApplicationRef{Kind: "Ingress", Name: ing.Name})
+		a.Ingresses = append(a.Ingresses, ApplicationRef{Kind: "Ingress", Name: ing.Name, Via: via})
 	}
 
 	out := make([]Application, 0, len(apps))
@@ -135,6 +146,11 @@ func matchServiceToApp(apps map[key]*Application, s corev1.Service) string {
 }
 
 func matchIngressToApp(svcToApp map[key]string, ing networkingv1.Ingress) string {
+	if b := ing.Spec.DefaultBackend; b != nil && b.Service != nil {
+		if name := svcToApp[key{ing.Namespace, b.Service.Name}]; name != "" {
+			return name
+		}
+	}
 	for _, rule := range ing.Spec.Rules {
 		if rule.HTTP == nil {
 			continue

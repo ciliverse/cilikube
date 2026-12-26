@@ -1,9 +1,12 @@
 package routes
 
 import (
+	"net/http"
+
 	"github.com/ciliverse/cilikube/configs"
 	"github.com/ciliverse/cilikube/internal/handlers"
 	"github.com/ciliverse/cilikube/pkg/auth"
+	"github.com/ciliverse/cilikube/pkg/utils"
 	"github.com/gin-gonic/gin"
 )
 
@@ -14,6 +17,14 @@ func RegisterSystemSettingsRoutes(router *gin.RouterGroup, config *configs.Confi
 	// Apply JWT middleware and admin permission check to all system settings routes
 	settingsRoutes := router.Group("/settings")
 	settingsRoutes.Use(auth.JWTAuthMiddleware(), auth.AdminRequiredMiddleware())
+	if config.HighAvailability {
+		settingsRoutes.Use(func(c *gin.Context) {
+			if c.Request.Method == http.MethodPut {
+				c.Abort()
+				utils.ApiError(c, http.StatusConflict, "HA settings are managed by deployment")
+			}
+		})
+	}
 	{
 		// System information
 		settingsRoutes.GET("/system", settingsHandler.GetSystemInfo)

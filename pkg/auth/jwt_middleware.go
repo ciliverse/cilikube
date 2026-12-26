@@ -36,7 +36,15 @@ func SetSessionValidator(v SessionValidator) {
 
 // GenerateToken generates JWT token
 func GenerateToken(user *models.User, sessionID string) (string, time.Time, error) {
+	return GenerateTokenUntil(user, sessionID, time.Time{})
+}
+
+// GenerateTokenUntil caps a local token at the upstream authentication deadline.
+func GenerateTokenUntil(user *models.User, sessionID string, deadline time.Time) (string, time.Time, error) {
 	expirationTime := time.Now().Add(configs.GlobalConfig.JWT.ExpireDuration)
+	if !deadline.IsZero() && deadline.Before(expirationTime) {
+		expirationTime = deadline
+	}
 
 	claims := &JWTClaims{
 		UserID:             user.ID,
@@ -179,7 +187,7 @@ func JWTAuthMiddleware() gin.HandlerFunc {
 		}
 
 		// Check if token is expired
-		if claims.ExpiresAt.Time.Before(time.Now()) {
+		if claims.ExpiresAt == nil || !claims.ExpiresAt.Time.After(time.Now()) {
 			c.JSON(http.StatusUnauthorized, gin.H{
 				"code":    401,
 				"message": "Token has expired",
@@ -198,7 +206,13 @@ func JWTAuthMiddleware() gin.HandlerFunc {
 				c.Abort()
 				return
 			}
-			if err := sessionValidator.ValidateSessionID(claims.SessionID); err != nil {
+			validate := sessionValidator.ValidateSessionID
+			if c.Request.Method == http.MethodGet && c.FullPath() == "/api/v1/me/access" {
+				if passive, ok := sessionValidator.(interface{ CheckSessionID(string) error }); ok {
+					validate = passive.CheckSessionID
+				}
+			}
+			if err := validate(claims.SessionID); err != nil {
 				c.JSON(http.StatusUnauthorized, gin.H{
 					"code":    401,
 					"message": "Session invalid: " + err.Error(),
@@ -213,6 +227,7 @@ func JWTAuthMiddleware() gin.HandlerFunc {
 		c.Set("username", claims.Username)
 		c.Set("user_role", claims.Role)
 		c.Set("session_id", claims.SessionID)
+		c.Set("token_expires_at", claims.ExpiresAt.Time)
 		c.Set("must_change_password", claims.MustChangePassword)
 
 		c.Next()
@@ -230,7 +245,6 @@ func AdminRequiredMiddleware() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		role, exists := c.Get("user_role")
 		if !exists {
-			fmt.Printf("DEBUG: User role not found in context\n")
 			c.JSON(http.StatusUnauthorized, gin.H{
 				"code":    401,
 				"message": "User information not found",
@@ -239,10 +253,7 @@ func AdminRequiredMiddleware() gin.HandlerFunc {
 			return
 		}
 
-		fmt.Printf("DEBUG: User role from JWT: %v (type: %T)\n", role, role)
-
 		if role != "admin" {
-			fmt.Printf("DEBUG: Access denied - role '%v' is not admin\n", role)
 			c.JSON(http.StatusForbidden, gin.H{
 				"code":    403,
 				"message": "Admin privileges required",
@@ -251,7 +262,6 @@ func AdminRequiredMiddleware() gin.HandlerFunc {
 			return
 		}
 
-		fmt.Printf("DEBUG: Admin access granted for role: %v\n", role)
 		c.Next()
 	}
 }

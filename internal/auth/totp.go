@@ -7,6 +7,7 @@ import (
 	"encoding/base32"
 	"encoding/binary"
 	"fmt"
+	"net/url"
 	"strings"
 	"time"
 )
@@ -28,7 +29,7 @@ func ValidateTOTP(secret, code string, now time.Time) bool {
 	}
 	secret = strings.ToUpper(strings.ReplaceAll(secret, " ", ""))
 	key, err := base32.StdEncoding.WithPadding(base32.NoPadding).DecodeString(secret)
-	if err != nil {
+	if err != nil || len(key) == 0 {
 		return false
 	}
 	counter := now.Unix() / 30
@@ -41,8 +42,10 @@ func ValidateTOTP(secret, code string, now time.Time) bool {
 }
 
 func TOTPAuthURL(issuer, account, secret string) string {
-	return fmt.Sprintf("otpauth://totp/%s:%s?secret=%s&issuer=%s&digits=6&period=30",
-		issuer, account, secret, issuer)
+	query := url.Values{"secret": {secret}, "issuer": {issuer}, "digits": {"6"}, "period": {"30"}}
+	// The label is a single path segment. Do not let account names inject
+	// path or query components into the URI scanned by the authenticator.
+	return "otpauth://totp/" + url.PathEscape(issuer) + ":" + url.PathEscape(account) + "?" + query.Encode()
 }
 
 func totpAt(key []byte, counter int64) string {

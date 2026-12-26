@@ -1,17 +1,23 @@
-import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom'
+import { useCluster } from '@/store/cluster'
+import { useParams, BrowserRouter, Navigate, Route, Routes } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { AuthProvider, useAuth } from '@/store/auth'
-import { ClusterProvider } from '@/store/cluster'
-import { NamespaceProvider } from '@/store/namespace'
-import { EnvironmentProvider } from '@/store/environment'
+import { AuthProvider } from '@/store/AuthProvider'
+import { useAuth } from '@/store/auth'
+import { ClusterProvider } from '@/store/ClusterProvider'
+import { NamespaceProvider } from '@/store/NamespaceProvider'
+import { EnvironmentProvider } from '@/store/EnvironmentProvider'
 import { lazy, Suspense, useState, type ReactNode } from 'react'
-import { BootScreen, shouldShowBootScreen } from '@/components/BootScreen'
+import { shouldShowBootScreen } from '@/lib/bootSession'
+import { BootScreen } from '@/components/BootScreen'
 
 // Lazy shell — keep /login free of AppShell + framer-motion + lucide nav icons.
 const AppShell = lazy(() =>
   import('@/components/AppShell').then((m) => ({ default: m.AppShell })),
 )
 const LoginPage = lazy(() => import('@/pages/LoginPage').then((m) => ({ default: m.LoginPage })))
+const OIDCCallbackPage = lazy(() =>
+  import('@/pages/OIDCCallbackPage').then((m) => ({ default: m.OIDCCallbackPage })),
+)
 const OAuthCallbackPage = lazy(() =>
   import('@/pages/OAuthCallbackPage').then((m) => ({ default: m.OAuthCallbackPage })),
 )
@@ -24,9 +30,18 @@ const NotFoundPage = lazy(() =>
   import('@/pages/NotFoundPage').then((m) => ({ default: m.NotFoundPage })),
 )
 const EventsPage = lazy(() => import('@/pages/EventsPage').then((m) => ({ default: m.EventsPage })))
+const AlertsPage = lazy(() => import('@/pages/AlertsPage').then(m => ({ default: m.AlertsPage })))
 const MonitoringPage = lazy(() =>
   import('@/pages/MonitoringPage').then((m) => ({ default: m.MonitoringPage })),
 )
+const BackupPage = lazy(() => import('@/pages/OpsPages').then((m) => ({ default: m.BackupPage })))
+const ApprovalsPage = lazy(() => import('@/pages/OpsPages').then((m) => ({ default: m.ApprovalsPage })))
+const InspectionPage = lazy(() => import('@/pages/InspectionPage'))
+const EfficiencyPage = lazy(() => import('@/pages/EfficiencyPage'))
+const GitOpsPage = lazy(() => import('@/pages/GitOpsPage'))
+const CompliancePage = lazy(() => import('@/pages/CompliancePage'))
+const LogHistoryPage = lazy(() => import('@/pages/LogHistoryPage'))
+const ServiceDiagnosticsPage = lazy(() => import('@/pages/ServiceDiagnosticsPage'))
 const TopologyPage = lazy(() =>
   import('@/pages/TopologyPage').then((m) => ({ default: m.TopologyPage })),
 )
@@ -38,6 +53,12 @@ const ResourceDetailPage = lazy(() =>
 )
 const ClustersPage = lazy(() =>
   import('@/pages/ClustersPage').then((m) => ({ default: m.ClustersPage })),
+)
+const UpgradeRolloutsPage = lazy(() =>
+  import('@/pages/UpgradeRolloutsPage').then((m) => ({ default: m.UpgradeRolloutsPage })),
+)
+const ProvisionPage = lazy(() =>
+  import('@/pages/ProvisionPage').then((m) => ({ default: m.ProvisionPage })),
 )
 const EnvironmentsPage = lazy(() =>
   import('@/pages/EnvironmentsPage').then((m) => ({ default: m.EnvironmentsPage })),
@@ -71,6 +92,9 @@ const ProxyConsolePage = lazy(() =>
 const ClusterShellPage = lazy(() =>
   import('@/pages/ClusterShellPage').then((m) => ({ default: m.ClusterShellPage })),
 )
+const AdminPluginsPage = lazy(() =>
+  import('@/pages/AdminPluginsPage').then((m) => ({ default: m.AdminPluginsPage })),
+)
 const PluginFramePage = lazy(() =>
   import('@/pages/PluginFramePage').then((m) => ({ default: m.PluginFramePage })),
 )
@@ -81,6 +105,7 @@ const AiChatPage = lazy(() => import('@/pages/AiChatPage').then((m) => ({ defaul
 const ProfilePage = lazy(() =>
   import('@/pages/ProfilePage').then((m) => ({ default: m.ProfilePage })),
 )
+const ProjectsPage = lazy(() => import('@/pages/ProjectsPage').then((m) => ({ default: m.ProjectsPage })))
 const AdminSettingsPage = lazy(() =>
   import('@/pages/AdminSettingsPage').then((m) => ({ default: m.AdminSettingsPage })),
 )
@@ -132,6 +157,8 @@ const NetworkPoliciesPage = lazy(() =>
 const PDBPage = lazy(() => import('@/pages/resources').then((m) => ({ default: m.PDBPage })))
 const PodsPage = lazy(() => import('@/pages/resources').then((m) => ({ default: m.PodsPage })))
 const PVPage = lazy(() => import('@/pages/resources').then((m) => ({ default: m.PVPage })))
+const VolumeRecoveryPage = lazy(() => import('@/pages/VolumeRecoveryPage'))
+const ClaimDiagnosisPage = lazy(() => import('@/pages/ClaimDiagnosisPage'))
 const PVCPage = lazy(() => import('@/pages/resources').then((m) => ({ default: m.PVCPage })))
 const ResourceQuotasPage = lazy(() =>
   import('@/pages/resources').then((m) => ({ default: m.ResourceQuotasPage })),
@@ -203,7 +230,9 @@ const CSINodesPage = lazy(() =>
 )
 
 function Detail({ resource, namespaced = true }: { resource: string; namespaced?: boolean }) {
-  return <ResourceDetailPage resource={resource} namespaced={namespaced} />
+  const { clusterId } = useCluster()
+  const { namespace, name } = useParams()
+  return <ResourceDetailPage key={[clusterId, resource, namespace, name].join('/')} resource={resource} namespaced={namespaced} />
 }
 
 function RouteFallback() {
@@ -230,10 +259,10 @@ const queryClient = new QueryClient({
 })
 
 function Protected({ children }: { children: ReactNode }) {
-  const { isAuthenticated, mustChangePassword, pendingOldPassword } = useAuth()
+  const { isAuthenticated, mustChangePassword } = useAuth()
   if (!isAuthenticated) return <Navigate to="/login" replace />
   if (mustChangePassword) {
-    return <ForcePasswordChangePage defaultOldPassword={pendingOldPassword} />
+    return <ForcePasswordChangePage />
   }
   return children
 }
@@ -247,6 +276,7 @@ export default function App() {
             <Suspense fallback={<RouteFallback />}>
               <Routes>
                 <Route path="/login" element={<LoginPage />} />
+                <Route path="/login/oidc/callback" element={<OIDCCallbackPage />} />
                 <Route path="/login/oauth/callback" element={<OAuthCallbackPage />} />
                 <Route
                   path="/"
@@ -265,6 +295,11 @@ export default function App() {
                   <Route index element={<Navigate to="/ai" replace />} />
                   <Route path="fleet" element={<FleetPage />} />
                   <Route path="overview" element={<OverviewPage />} />
+                  <Route path="inspection" element={<InspectionPage />} />
+                  <Route path="efficiency" element={<EfficiencyPage />} />
+                  <Route path="gitops" element={<GitOpsPage />} />
+                  <Route path="compliance" element={<CompliancePage />} />
+                  <Route path="topology/service/:namespace/:name" element={<ServiceDiagnosticsPage />} />
                   <Route path="topology" element={<TopologyPage />} />
                   <Route path="timeline" element={<TimelinePage />} />
                   <Route path="nodes" element={<NodesPage />} />
@@ -338,7 +373,9 @@ export default function App() {
                     path="persistentvolumes/:name"
                     element={<Detail resource="persistentvolumes" namespaced={false} />}
                   />
+                  <Route path="volume-recovery" element={<VolumeRecoveryPage />} />
                   <Route path="persistentvolumeclaims" element={<PVCPage />} />
+                  <Route path="persistentvolumeclaims/:namespace/:name/diagnosis" element={<ClaimDiagnosisPage />} />
                   <Route
                     path="persistentvolumeclaims/:namespace/:name"
                     element={<Detail resource="persistentvolumeclaims" />}
@@ -433,13 +470,21 @@ export default function App() {
                     path="csinodes/:name"
                     element={<Detail resource="csinodes" namespaced={false} />}
                   />
+                  <Route path="alerts" element={<AlertsPage />} />
+                  <Route path="log-history" element={<LogHistoryPage />} />
                   <Route path="monitoring" element={<MonitoringPage />} />
+          <Route path="backups" element={<BackupPage />} />
+          <Route path="approvals" element={<ApprovalsPage />} />
                   <Route path="clusters" element={<ClustersPage />} />
+                  <Route path="provision" element={<ProvisionPage />} />
+                  <Route path="provision/rollouts" element={<UpgradeRolloutsPage />} />
+                  <Route path="projects" element={<ProjectsPage />} />
                   <Route path="environments" element={<EnvironmentsPage />} />
                   <Route path="applications" element={<ApplicationsPage />} />
                   <Route path="applications/:namespace/:name" element={<ApplicationDetailPage />} />
                   <Route path="admin/users" element={<AdminUsersPage />} />
                   <Route path="admin/roles" element={<AdminRolesPage />} />
+                  <Route path="admin/plugins" element={<AdminPluginsPage />} />
                   <Route path="admin/settings" element={<AdminSettingsPage />} />
                   <Route path="profile" element={<ProfilePage />} />
                   <Route path="crds" element={<CrdsPage />} />

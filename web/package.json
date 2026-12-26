@@ -1,13 +1,14 @@
 {
   "name": "cilikube-web",
   "private": true,
-  "version": "1.7.0",
+  "version": "1.8.0",
   "type": "module",
   "packageManager": "pnpm@10.33.0",
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
-    "lint": "oxlint",
+    "test": "node --test tests/*.test.mjs",
+    "lint": "oxlint --deny-warnings",
     "preview": "vite preview"
   },
   "dependencies": {
@@ -22,6 +23,7 @@
     "i18next": "^26.3.6",
     "js-yaml": "^5.2.1",
     "lucide-react": "^1.26.0",
+    "qrcode.react": "4.2.0",
     "react": "^19.2.8",
     "react-dom": "^19.2.8",
     "react-i18next": "^17.0.11",

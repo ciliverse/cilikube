@@ -18,13 +18,13 @@ func NewInformerHandler(cm *k8s.ClusterManager) *InformerHandler {
 }
 
 func (h *InformerHandler) GetStatus(c *gin.Context) {
-	clusterID := c.Query("clusterId")
+	clusterID := k8s.RequestClusterID(c, h.clusterManager)
 	status := h.clusterManager.GetInformerStatus(clusterID)
 	utils.ApiSuccess(c, status, "informer status retrieved successfully")
 }
 
 func (h *InformerHandler) ListPods(c *gin.Context) {
-	clusterID := c.Query("clusterId")
+	clusterID := k8s.RequestClusterID(c, h.clusterManager)
 	namespace := c.Query("namespace")
 	pods, err := h.clusterManager.ListPodsFromCache(clusterID, namespace)
 	if err != nil {
@@ -35,7 +35,7 @@ func (h *InformerHandler) ListPods(c *gin.Context) {
 }
 
 func (h *InformerHandler) ListNodes(c *gin.Context) {
-	clusterID := c.Query("clusterId")
+	clusterID := k8s.RequestClusterID(c, h.clusterManager)
 	nodes, err := h.clusterManager.ListNodesFromCache(clusterID)
 	if err != nil {
 		utils.ApiError(c, http.StatusServiceUnavailable, "failed to list nodes from cache", err.Error())
@@ -45,7 +45,7 @@ func (h *InformerHandler) ListNodes(c *gin.Context) {
 }
 
 func (h *InformerHandler) ListNamespaces(c *gin.Context) {
-	clusterID := c.Query("clusterId")
+	clusterID := k8s.RequestClusterID(c, h.clusterManager)
 	namespaces, err := h.clusterManager.ListNamespacesFromCache(clusterID)
 	if err != nil {
 		utils.ApiError(c, http.StatusServiceUnavailable, "failed to list namespaces from cache", err.Error())
@@ -55,7 +55,7 @@ func (h *InformerHandler) ListNamespaces(c *gin.Context) {
 }
 
 func (h *InformerHandler) ListServices(c *gin.Context) {
-	clusterID := c.Query("clusterId")
+	clusterID := k8s.RequestClusterID(c, h.clusterManager)
 	namespace := c.Query("namespace")
 	services, err := h.clusterManager.ListServicesFromCache(clusterID, namespace)
 	if err != nil {
@@ -66,7 +66,7 @@ func (h *InformerHandler) ListServices(c *gin.Context) {
 }
 
 func (h *InformerHandler) ListDeployments(c *gin.Context) {
-	clusterID := c.Query("clusterId")
+	clusterID := k8s.RequestClusterID(c, h.clusterManager)
 	namespace := c.Query("namespace")
 	deployments, err := h.clusterManager.ListDeploymentsFromCache(clusterID, namespace)
 	if err != nil {

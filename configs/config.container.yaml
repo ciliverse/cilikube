@@ -1,0 +1,32 @@
+# Container defaults. Supply JWT_SECRET and ENCRYPTION_KEY at runtime.
+server:
+  port: "8080"
+  mode: release
+  read_timeout: 30
+  write_timeout: 120
+kubernetes:
+  kubeconfig: /app/kube/config
+database:
+  enabled: true
+  type: sqlite
+  database: /app/data/cilikube.db
+storage:
+  type: database
+jwt:
+  expire_duration: 24h
+  issuer: cilikube
+preferences:
+  feature_flags:
+    advanced_metrics: true
+# Exact kube-system images mapped to verified Kubernetes minor ranges.
+# Example entry under addon_ranges: 'registry.example.org/addon:v2': { min: '1.35', max: '1.36' }
+addon_ranges: {}
+
+# Map cluster IDs to complete OpenCost allocation URLs and namespaces to projects.
+opencost:
+  allocation_urls: {}
+  namespace_projects: {}
+
+prometheus:
+  enabled: false
+  timeout: 15s

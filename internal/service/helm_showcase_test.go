@@ -130,7 +130,7 @@ func TestShowcaseWritesAreRejected(t *testing.T) {
 	if _, err := svc.Uninstall("demo", "default", "x"); !errors.Is(err, errShowcaseHelmReadOnly) {
 		t.Errorf("Uninstall error = %v, want read-only", err)
 	}
-	if _, err := svc.Rollback("demo", "default", "x", "1"); !errors.Is(err, errShowcaseHelmReadOnly) {
+	if _, err := svc.ChangeRelease("demo", "default", "x", HelmUpgradeRequest{Current: 2, Revision: 1}, false); !errors.Is(err, errShowcaseHelmReadOnly) {
 		t.Errorf("Rollback error = %v, want read-only", err)
 	}
 	if err := svc.AddRepo("bitnami", "https://example.com"); !errors.Is(err, errShowcaseHelmReadOnly) {

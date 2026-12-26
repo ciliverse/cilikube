@@ -389,6 +389,12 @@ export function TimelinePage() {
         </div>
       </div>
 
+      {tlQ.data?.coverage && <div className="flex flex-wrap gap-2 text-xs text-text-dim">
+        <span>{t('fleet.collected', { time: new Date(tlQ.data.coverage.collectedAt).toLocaleTimeString() })}</span>
+        {tlQ.data.coverage.podsTruncated && <span className="text-warn">{t('timeline.podsTruncated')}</span>}
+        {tlQ.data.coverage.eventsTruncated && <span className="text-warn">{t('timeline.eventsTruncated')}</span>}
+        {tlQ.data.coverage.eventsUnavailable && <span className="text-warn">{t('timeline.eventsUnavailable')}</span>}
+      </div>}
       {tlQ.data?.sampling?.provisional ? (
         <p className="tlv-note">{t('timeline.provisionalSpine')}</p>
       ) : null}

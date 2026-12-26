@@ -1,3 +1,4 @@
+import { Boxes, Layers } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { HudSelect } from '@/components/ui'
 import { useCluster } from '@/store/cluster'
@@ -41,6 +42,8 @@ export function ClusterNamespaceControls({ showNamespace = true, className }: Pr
         </span>
         <HudSelect
           aria-label={clusterLabel}
+          leading={<Boxes />}
+          placeholder={clusterLabel}
           className="app-context-select"
           value={clusterId}
           onChange={setClusterId}
@@ -57,6 +60,8 @@ export function ClusterNamespaceControls({ showNamespace = true, className }: Pr
           </span>
           <HudSelect
             aria-label={nsLabel}
+            leading={<Layers />}
+            placeholder={nsLabel}
             className="app-context-select"
             value={namespace}
             onChange={setNamespace}

@@ -72,6 +72,8 @@ type AuthService struct {
 	securityService *SecurityService
 	auditService    *AuditService
 	syncRoles       func(userID uint) error
+	mfa             challengeStore[mfaChallenge]
+	passkeys        challengeStore[passkeyChallenge]
 }
 
 // NewAuthService creates a new AuthService instance
@@ -103,8 +105,7 @@ func (s *AuthService) Login(req *models.LoginRequest, ipAddress, userAgent strin
 	if err != nil {
 		provisioned, ldapErr := s.provisionLDAPUser(req.Username, req.Password)
 		if ldapErr != nil || provisioned == nil {
-			s.securityService.RecordFailedLogin(nil, req.Username, ipAddress, userAgent)
-			s.auditService.LogAuthenticationEvent(AuditEventType("login_failed"), nil, req.Username, ipAddress, userAgent, false, map[string]interface{}{
+			s.auditService.LogAuthenticationEvent(EventTypeLoginFailed, nil, req.Username, ipAddress, userAgent, false, map[string]interface{}{
 				"reason": "user_not_found",
 			})
 			return nil, errors.New("invalid username or password")
@@ -113,6 +114,9 @@ func (s *AuthService) Login(req *models.LoginRequest, ipAddress, userAgent strin
 		return s.finishLogin(storeUser, ipAddress, userAgent, "ldap")
 	}
 
+	if storeUser.AuthSource == "oidc" {
+		return nil, errors.New("invalid username or password")
+	}
 	// Check account lockout status
 	isLocked, lockoutEnd, err := s.securityService.CheckAccountLockout(storeUser.ID)
 	if err != nil {
@@ -124,8 +128,7 @@ func (s *AuthService) Login(req *models.LoginRequest, ipAddress, userAgent strin
 
 	// Check if user is active
 	if !storeUser.IsActive {
-		s.securityService.RecordFailedLogin(&storeUser.ID, req.Username, ipAddress, userAgent)
-		s.auditService.LogAuthenticationEvent(AuditEventType("login_failed"), &storeUser.ID, req.Username, ipAddress, userAgent, false, map[string]interface{}{
+		s.auditService.LogAuthenticationEvent(EventTypeLoginFailed, &storeUser.ID, req.Username, ipAddress, userAgent, false, map[string]interface{}{
 			"reason": "account_disabled",
 		})
 		return nil, errors.New("account is disabled")
@@ -144,15 +147,14 @@ func (s *AuthService) Login(req *models.LoginRequest, ipAddress, userAgent strin
 		method = "ldap"
 	}
 	if !passwordOK {
-		s.securityService.RecordFailedLogin(&storeUser.ID, req.Username, ipAddress, userAgent)
-		s.auditService.LogAuthenticationEvent(AuditEventType("login_failed"), &storeUser.ID, req.Username, ipAddress, userAgent, false, map[string]interface{}{
+		s.auditService.LogAuthenticationEvent(EventTypeLoginFailed, &storeUser.ID, req.Username, ipAddress, userAgent, false, map[string]interface{}{
 			"reason": "invalid_password",
 		})
 		return nil, errors.New("invalid username or password")
 	}
 
 	if storeUser.TOTPEnabled {
-		challenge, err := s.beginMFA(storeUser.ID)
+		challenge, err := s.beginMFA(storeUser)
 		if err != nil {
 			return nil, err
 		}
@@ -195,6 +197,9 @@ func (s *AuthService) RefreshToken(tokenString string) (*models.TokenResponse, e
 		return nil, errors.New("account is disabled")
 	}
 
+	if storeUser.AuthSource == "oidc" {
+		return nil, errors.New("sign in through the identity provider again")
+	}
 	// Convert to models user
 	user := s.convertStoreUserToModelsUser(storeUser)
 
@@ -228,7 +233,10 @@ func (s *AuthService) RefreshToken(tokenString string) (*models.TokenResponse, e
 // Logout invalidates a user session
 func (s *AuthService) Logout(userID uint, ipAddress, userAgent string) error {
 	if err := s.securityService.InvalidateAllUserSessions(userID); err != nil {
-		fmt.Printf("Failed to invalidate sessions on logout: %v\n", err)
+		_ = s.auditService.LogAuthenticationEvent(EventTypeLogout, &userID, "", ipAddress, userAgent, false, map[string]any{
+			"reason": "session_revocation_unconfirmed",
+		})
+		return errors.New("could not confirm session revocation")
 	}
 
 	details, _ := json.Marshal(map[string]interface{}{
@@ -255,12 +263,12 @@ func (s *AuthService) Register(req *models.RegisterRequest, ipAddress, userAgent
 	if s.config != nil && !s.config.OAuth.AllowRegistration {
 		return nil, errors.New("registration is disabled")
 	}
-	return s.createNonAdminUser(req, req.Username, ipAddress, userAgent, "user_register")
+	return s.createNonAdminUser(req, req.Username, ipAddress, userAgent, "user_register", []string{"viewer"}, 0)
 }
 
 // AdminCreateUser creates a user from the admin console.
 // Bypasses public registration toggles but still never grants the admin role.
-func (s *AuthService) AdminCreateUser(req *models.RegisterRequest, displayName, ipAddress, userAgent string) (*models.UserResponse, error) {
+func (s *AuthService) AdminCreateUser(req *models.RegisterRequest, displayName, ipAddress, userAgent string, names []string, actor uint) (*models.UserResponse, error) {
 	if IsProtectedUsername(req.Username) {
 		return nil, fmt.Errorf("username %q is reserved for a protected system account", req.Username)
 	}
@@ -268,10 +276,13 @@ func (s *AuthService) AdminCreateUser(req *models.RegisterRequest, displayName, 
 	if dn == "" {
 		dn = req.Username
 	}
-	return s.createNonAdminUser(req, dn, ipAddress, userAgent, "user_create")
+	if len(names) == 0 {
+		names = []string{"viewer"}
+	}
+	return s.createNonAdminUser(req, dn, ipAddress, userAgent, "user_create", names, actor)
 }
 
-func (s *AuthService) createNonAdminUser(req *models.RegisterRequest, displayName, ipAddress, userAgent, auditAction string) (*models.UserResponse, error) {
+func (s *AuthService) createNonAdminUser(req *models.RegisterRequest, displayName, ipAddress, userAgent, auditAction string, names []string, actor uint) (*models.UserResponse, error) {
 	if IsProtectedUsername(req.Username) {
 		return nil, fmt.Errorf("username %q is reserved", req.Username)
 	}
@@ -293,40 +304,49 @@ func (s *AuthService) createNonAdminUser(req *models.RegisterRequest, displayNam
 		return nil, errors.New("email already exists")
 	}
 
+	roles, err := resolveRoleNames(s.store, req.Username, names)
+	if err != nil {
+		return nil, err
+	}
 	storeUser := &store.User{
 		Username:      req.Username,
 		Email:         req.Email,
-		PasswordHash:  req.Password, // Will be hashed by store
 		DisplayName:   displayName,
 		IsActive:      true,
 		EmailVerified: false,
 	}
 
-	if err := s.store.CreateUser(storeUser); err != nil {
-		return nil, fmt.Errorf("failed to create user: %w", err)
+	// User input is always plaintext. Hash before taking a database lock.
+	if err := storeUser.HashPassword(req.Password); err != nil {
+		return nil, errors.New("could not prepare account password")
 	}
-
-	// Registered / created users: viewer only (no management privileges)
-	viewerRole, err := s.store.GetRoleByName("viewer")
-	if err != nil {
-		return nil, fmt.Errorf("failed to get viewer role: %w", err)
+	if err := s.store.CreateUserWithRoles(storeUser, roleIDs(roles), actor); err != nil {
+		return nil, errors.New("could not create account with the selected roles")
 	}
-	if err := s.store.AssignRole(storeUser.ID, viewerRole.ID); err != nil {
-		return nil, fmt.Errorf("failed to assign default role: %w", err)
-	}
+	primary := primaryRoleName(roles)
 
 	regDetails, _ := json.Marshal(map[string]interface{}{
 		"username":   storeUser.Username,
 		"email":      storeUser.Email,
 		"ip":         ipAddress,
 		"user_agent": userAgent,
-		"role":       "viewer",
+		"role":       primary,
+		"roles":      names,
 		"result":     "success",
 	})
-	s.createAuditLog(&storeUser.ID, auditAction, "user", fmt.Sprintf("%d", storeUser.ID), ipAddress, userAgent, string(regDetails))
+	initiator := actor
+	if initiator == 0 {
+		initiator = storeUser.ID
+	}
+	s.createAuditLog(&initiator, auditAction, "user", fmt.Sprint(storeUser.ID), ipAddress, userAgent, string(regDetails))
+	if actor != 0 && s.syncRoles != nil {
+		if err := s.syncRoles(storeUser.ID); err != nil {
+			return nil, ErrRoleSync
+		}
+	}
 
 	user := s.convertStoreUserToModelsUser(storeUser)
-	user.Role = "viewer"
+	user.Role = primary
 	response := user.ToResponse()
 	return &response, nil
 }
@@ -369,6 +389,8 @@ func (s *AuthService) GetProfile(userID uint) (*models.UserProfileResponse, erro
 
 	// Convert to profile response
 	profile := user.ToProfileResponse()
+	profile.TOTPEnabled = storeUser.TOTPEnabled
+	profile.AccountReadOnly = k8s.IsShowcase()
 
 	// Set roles array
 	profile.Roles = roleNames
@@ -452,9 +474,16 @@ func (s *AuthService) ChangePassword(userID uint, req *models.ChangePasswordRequ
 		return errors.New("user not found")
 	}
 
+	if storeUser.AuthSource == "oidc" {
+		return errors.New("password is managed by the identity provider")
+	}
 	// Verify old password
 	if !storeUser.CheckPassword(req.OldPassword) {
 		return errors.New("old password is incorrect")
+	}
+
+	if req.OldPassword == req.NewPassword {
+		return errors.New("new password must be different from the current password")
 	}
 
 	// Validate new password against security policy
@@ -466,21 +495,20 @@ func (s *AuthService) ChangePassword(userID uint, req *models.ChangePasswordRequ
 	if err := storeUser.HashPassword(req.NewPassword); err != nil {
 		return fmt.Errorf("failed to hash new password: %w", err)
 	}
-	storeUser.MustChangePassword = false
-
-	if err := s.store.UpdateUser(storeUser); err != nil {
-		return fmt.Errorf("failed to update password: %w", err)
+	revoked, err := s.store.ChangePasswordAndRevokeSessions(storeUser)
+	if err != nil {
+		return errors.New("password change was not confirmed, check the account and try again")
 	}
-
-	// Invalidate all user sessions to force re-login with new password
-	if err := s.securityService.InvalidateAllUserSessions(userID); err != nil {
-		fmt.Printf("Failed to invalidate user sessions: %v\n", err)
-	}
-
-	// Create audit log
-	s.createAuditLog(&userID, "password_change", "user", fmt.Sprintf("%d", userID), "", "", "User password changed")
+	_ = s.auditService.LogAuthenticationEvent(EventTypePasswordChange, &userID, storeUser.Username, "", "", true, map[string]any{
+		"revoked_sessions": revoked,
+	})
 
 	return nil
+}
+
+// UserDirectory lists non-sensitive account details with all role names.
+func (s *AuthService) UserDirectory(query store.UserQuery) ([]store.UserEntry, int64, error) {
+	return s.store.UserDirectory(query)
 }
 
 // GetUserList gets paginated user list (admin function)
@@ -521,8 +549,7 @@ func (s *AuthService) UpdateUserStatus(userID uint, isActive bool) error {
 		return fmt.Errorf("cannot disable protected account %q", storeUser.Username)
 	}
 
-	storeUser.IsActive = isActive
-	if err := s.store.UpdateUser(storeUser); err != nil {
+	if err := s.store.SetUserActive(storeUser, isActive); err != nil {
 		return fmt.Errorf("failed to update user status: %w", err)
 	}
 
@@ -542,10 +569,16 @@ func (s *AuthService) ResetUserMFA(userID uint) error {
 	if err != nil {
 		return errors.New("user not found")
 	}
+	if storeUser.AuthSource == "oidc" {
+		return errors.New("authenticators are managed by the identity provider")
+	}
 	storeUser.TOTPEnabled = false
 	storeUser.TOTPSecret = ""
-	if err := s.store.UpdateUser(storeUser); err != nil {
+	if err := s.store.UpdateTOTP(storeUser); err != nil {
 		return err
+	}
+	if err := s.securityService.InvalidateAllUserSessions(userID); err != nil {
+		return fmt.Errorf("authenticator reset, could not revoke sessions: %w", err)
 	}
 	s.createAuditLog(nil, "mfa_reset", "user", fmt.Sprintf("%d", userID), "", "", "admin cleared totp")
 	return nil
@@ -557,10 +590,16 @@ func (s *AuthService) DeleteUser(userID uint) error {
 	if err != nil {
 		return errors.New("user not found")
 	}
+	if storeUser.AuthSource == "oidc" {
+		return errors.New("disable the federated account to retain its identity binding")
+	}
 	if IsProtectedUsername(storeUser.Username) {
 		return fmt.Errorf("cannot delete protected account %q", storeUser.Username)
 	}
 
+	if err := s.securityService.InvalidateAllUserSessions(userID); err != nil {
+		return fmt.Errorf("could not revoke sessions before deleting account: %w", err)
+	}
 	if err := s.store.DeleteUser(userID); err != nil {
 		return fmt.Errorf("failed to delete user: %w", err)
 	}
@@ -580,6 +619,7 @@ func (s *AuthService) DeleteUser(userID uint) error {
 // convertStoreUserToModelsUser converts store.User to models.User
 func (s *AuthService) convertStoreUserToModelsUser(storeUser *store.User) models.User {
 	return models.User{
+		AuthSource:         storeUser.AuthSource,
 		ID:                 storeUser.ID,
 		Username:           storeUser.Username,
 		Email:              storeUser.Email,
@@ -666,7 +706,7 @@ func (s *AuthService) createAuditLog(userID *uint, action, resource, resourceID,
 		ResourceID: resourceID,
 		IPAddress:  ipAddress,
 		UserAgent:  userAgent,
-		Details:    details,
+		Details:    auditDetailsJSON(details),
 	}
 
 	// Don't fail the main operation if audit logging fails

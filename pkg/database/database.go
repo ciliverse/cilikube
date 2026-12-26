@@ -1,6 +1,7 @@
 package database
 
 import (
+	"context"
 	"fmt"
 	"log"
 	"os"
@@ -17,6 +18,15 @@ import (
 
 var DB *gorm.DB
 
+// Keep bound values (sessions, manifests and credentials) out of slow-query
+// and error traces. Continue reporting the query shape and duration.
+func queryLogger(out logger.Writer) logger.Interface {
+	return logger.New(out, logger.Config{
+		LogLevel: logger.Warn, SlowThreshold: 200 * time.Millisecond,
+		ParameterizedQueries: true,
+	})
+}
+
 // InitDatabase initializes database connection
 func InitDatabase() error {
 	if !configs.GlobalConfig.Database.Enabled {
@@ -30,7 +40,7 @@ func InitDatabase() error {
 
 	// Configure GORM
 	gormConfig := &gorm.Config{
-		Logger: logger.Default.LogMode(logger.Info),
+		Logger: queryLogger(log.Default()),
 	}
 
 	// Connect to database based on type
@@ -43,6 +53,9 @@ func InitDatabase() error {
 		DB, err = gorm.Open(sqlite.Open(dsn), gormConfig)
 	case "postgresql", "postgres":
 		DB, err = gorm.Open(postgres.Open(dsn), gormConfig)
+		if err != nil {
+			return fmt.Errorf("PostgreSQL connection failed, check database, credentials and TLS")
+		}
 	default:
 		return fmt.Errorf("unsupported database type: %s (supported: sqlite, postgresql)", dbType)
 	}
@@ -60,7 +73,7 @@ func InitDatabase() error {
 
 		// Set connection pool parameters
 		sqlDB.SetMaxIdleConns(10)           // Set maximum number of connections in idle connection pool
-		sqlDB.SetMaxOpenConns(100)          // Set maximum number of open database connections
+		sqlDB.SetMaxOpenConns(25)           // Set maximum number of open database connections
 		sqlDB.SetConnMaxLifetime(time.Hour) // Set maximum time a connection can be reused
 
 		// Test connection
@@ -94,7 +107,9 @@ func AutoMigrate() error {
 
 	log.Println("starting database auto migration...") // Add log
 	err := DB.AutoMigrate(
-		&models.User{},
+		// users and clusters have one schema owner, the store layer.
+		&models.ResourceBackup{},
+		&models.ApprovalRequest{},
 		// Note: Cluster migration is now handled by the store layer
 	)
 	if err != nil {
@@ -129,10 +144,23 @@ func CreateDefaultAdmin() error {
 			return fmt.Errorf("failed to create default admin: %v", err)
 		}
 
-		log.Println("Default admin user created: username=admin, password=12345678")
+		log.Println("Default administrator created")
 	}
 
 	return nil
+}
+
+// PingContext checks the configured database using the existing connection pool.
+func PingContext(ctx context.Context) error {
+	db, err := GetDB()
+	if err != nil {
+		return err
+	}
+	pool, err := db.DB()
+	if err != nil {
+		return err
+	}
+	return pool.PingContext(ctx)
 }
 
 // GetDB returns the database instance

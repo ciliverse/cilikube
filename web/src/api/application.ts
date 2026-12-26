@@ -1,6 +1,6 @@
 import { apiGet } from '@/lib/api'
 
-export type ApplicationRef = { kind: string; name: string }
+export type ApplicationRef = { kind: string; name: string; via?: string; revision?: string }
 
 export type ApplicationItem = {
   name: string

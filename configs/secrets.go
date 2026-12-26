@@ -12,14 +12,14 @@ var knownWeakJWTSecrets = map[string]struct{}{
 	"": {},
 	"cilikube-secret-key-change-in-production": {},
 	"change-me-jwt-secret-in-production":       {},
-	"CHANGE_ME_JWT_SECRET_KEY":                {},
+	"CHANGE_ME_JWT_SECRET_KEY":                 {},
 	"your_jwt_secret_key_change_in_production": {},
 	"change-me-jwt-secret":                     {},
 }
 
 var knownWeakEncryptionKeys = map[string]struct{}{
-	"": {},
-	"change-me-in-production-32chars!!": {},
+	"":                                   {},
+	"change-me-in-production-32chars!!":  {},
 	"CHANGE_ME_32_BYTE_ENCRYPTION_KEY!!": {},
 }
 
@@ -87,7 +87,7 @@ func ValidateSecrets() error {
 	}
 
 	mode := strings.ToLower(strings.TrimSpace(GlobalConfig.Server.Mode))
-	if mode != "release" {
+	if mode != "release" && !GlobalConfig.HighAvailability {
 		if jwtWeak {
 			log.Printf("warning: JWT secret_key is empty or a known default — set a strong secret before production")
 		}

@@ -29,7 +29,14 @@ func (h *ApplicationHandler) List(c *gin.Context) {
 		utils.ApiError(c, http.StatusInternalServerError, "failed to list applications", err.Error())
 		return
 	}
-	utils.ApiSuccess(c, list, "ok")
+	id := k8s.RequestClusterID(c, h.k8sManager)
+	visible := list[:0]
+	for _, app := range list {
+		if k8s.AllowClusterAccess(c, id, app.Namespace) {
+			visible = append(visible, app)
+		}
+	}
+	utils.ApiSuccess(c, visible, "ok")
 }
 
 func (h *ApplicationHandler) Get(c *gin.Context) {

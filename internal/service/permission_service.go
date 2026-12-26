@@ -2,7 +2,9 @@ package service
 
 import (
 	"fmt"
+	"gorm.io/gorm"
 	"log"
+	"sync"
 
 	"github.com/casbin/casbin/v2"
 	"github.com/ciliverse/cilikube/internal/store"
@@ -10,12 +12,14 @@ import (
 
 // PermissionService provides permission management functionality
 type PermissionService struct {
+	shared   *gorm.DB
+	reloadMu sync.Mutex
 	store    store.Store
-	enforcer *casbin.Enforcer
+	enforcer casbin.IEnforcer
 }
 
 // NewPermissionService creates a new PermissionService instance
-func NewPermissionService(store store.Store, enforcer *casbin.Enforcer) *PermissionService {
+func NewPermissionService(store store.Store, enforcer casbin.IEnforcer) *PermissionService {
 	return &PermissionService{
 		store:    store,
 		enforcer: enforcer,
@@ -104,6 +108,15 @@ func systemViewerPolicies() []rolePolicy {
 
 		{"viewer", "/api/v1/topology", "GET"},
 		{"viewer", "/api/v1/topology/traffic", "GET"},
+		{"viewer", "/api/v1/topology/service", "GET"},
+		{"viewer", "/api/v1/gitops/applications", "GET"},
+		{"viewer", "/api/v1/compliance/reports", "GET"},
+		{"viewer", "/api/v1/logs/history", "POST"},
+		{"viewer", "/api/v1/storage/claims/:namespace/:name", "GET"},
+		{"viewer", "/api/v1/storage/recovery/:namespace", "GET"},
+		{"viewer", "/api/v1/backups", "GET"},
+		{"viewer", "/api/v1/backups/:id", "GET"},
+		{"viewer", "/api/v1/approvals", "GET"},
 		{"viewer", "/api/v1/timeline", "GET"},
 		{"viewer", "/api/v1/timeline/meta", "GET"},
 
@@ -111,6 +124,15 @@ func systemViewerPolicies() []rolePolicy {
 		{"viewer", "/api/v1/auth/profile", "PUT"},
 		{"viewer", "/api/v1/auth/password", "PUT"},
 		{"viewer", "/api/v1/auth/change-password", "POST"},
+		// Account settings use the authenticated user ID. No admin routes.
+		{"viewer", "/api/v1/auth/mfa/setup", "POST"},
+		{"viewer", "/api/v1/auth/mfa/enable", "POST"},
+		{"viewer", "/api/v1/auth/mfa/disable", "POST"},
+		{"viewer", "/api/v1/auth/passkeys", "GET"},
+		{"viewer", "/api/v1/auth/passkeys/:id", "DELETE"},
+		{"viewer", "/api/v1/auth/passkey/register/begin", "POST"},
+		{"viewer", "/api/v1/auth/passkey/register/finish", "POST"},
+		{"viewer", "/api/v1/profile/password", "PUT"},
 		{"viewer", "/api/v1/auth/refresh", "POST"},
 		{"viewer", "/api/v1/auth/logout", "POST"},
 		{"viewer", "/api/v1/profile", "GET"},
@@ -125,6 +147,7 @@ func systemViewerPolicies() []rolePolicy {
 		{"viewer", "/api/v1/ai/mcp", "GET"},
 		{"viewer", "/api/v1/ai/mcp", "POST"},
 		{"viewer", "/api/v1/plugins", "GET"},
+		{"viewer", "/api/v1/plugins/:id/entry", "GET"},
 	}
 
 	readResources := []string{
@@ -202,6 +225,18 @@ func systemEditorPolicies() []rolePolicy {
 
 		{"editor", "/api/v1/topology", "GET"},
 		{"editor", "/api/v1/topology/traffic", "GET"},
+		{"editor", "/api/v1/topology/service", "GET"},
+		{"editor", "/api/v1/gitops/applications", "GET"},
+		{"editor", "/api/v1/compliance/reports", "GET"},
+		{"editor", "/api/v1/logs/history", "POST"},
+		{"editor", "/api/v1/storage/claims/:namespace/:name", "GET"},
+		{"editor", "/api/v1/storage/claims/:namespace/:name/snapshots", "POST"},
+		{"editor", "/api/v1/storage/recovery/:namespace", "GET"},
+		{"editor", "/api/v1/backups", "GET"},
+		{"editor", "/api/v1/backups", "POST"},
+		{"editor", "/api/v1/backups/:id", "GET"},
+		{"editor", "/api/v1/backups/:id/restore", "POST"},
+		{"editor", "/api/v1/approvals", "GET"},
 		{"editor", "/api/v1/timeline", "GET"},
 		{"editor", "/api/v1/timeline/meta", "GET"},
 
@@ -210,12 +245,21 @@ func systemEditorPolicies() []rolePolicy {
 		{"editor", "/api/v1/ai/mcp", "GET"},
 		{"editor", "/api/v1/ai/mcp", "POST"},
 		{"editor", "/api/v1/plugins", "GET"},
+		{"editor", "/api/v1/plugins/:id/entry", "GET"},
 
 		{"editor", "/api/v1/auth/profile", "GET"},
 		{"editor", "/api/v1/auth/profile", "PUT"},
 		{"editor", "/api/v1/auth/profile/*", "*"},
 		{"editor", "/api/v1/auth/password", "PUT"},
 		{"editor", "/api/v1/auth/change-password", "POST"},
+		// Account settings use the authenticated user ID. No admin routes.
+		{"editor", "/api/v1/auth/mfa/setup", "POST"},
+		{"editor", "/api/v1/auth/mfa/enable", "POST"},
+		{"editor", "/api/v1/auth/mfa/disable", "POST"},
+		{"editor", "/api/v1/auth/passkeys", "GET"},
+		{"editor", "/api/v1/auth/passkeys/:id", "DELETE"},
+		{"editor", "/api/v1/auth/passkey/register/begin", "POST"},
+		{"editor", "/api/v1/auth/passkey/register/finish", "POST"},
 		{"editor", "/api/v1/auth/refresh", "POST"},
 		{"editor", "/api/v1/auth/logout", "POST"},
 		{"editor", "/api/v1/profile", "*"},
@@ -250,11 +294,13 @@ func (s *PermissionService) InitializeDefaultPolicies() error {
 		return nil
 	}
 
-	for _, role := range []string{"viewer", "editor"} {
-		if _, err := s.enforcer.RemoveFilteredPolicy(0, role); err != nil {
-			return fmt.Errorf("failed to clear %s policies: %w", role, err)
+	if s.shared == nil {
+		for _, role := range []string{"viewer", "editor"} {
+			if _, err := s.enforcer.RemoveFilteredPolicy(0, role); err != nil {
+				return fmt.Errorf("failed to clear %s policies: %w", role, err)
+			}
+			log.Printf("Cleared existing Casbin policies for system role: %s", role)
 		}
-		log.Printf("Cleared existing Casbin policies for system role: %s", role)
 	}
 
 	defaultPolicies := []rolePolicy{
@@ -266,6 +312,9 @@ func (s *PermissionService) InitializeDefaultPolicies() error {
 	}
 	defaultPolicies = append(defaultPolicies, systemEditorPolicies()...)
 	defaultPolicies = append(defaultPolicies, systemViewerPolicies()...)
+	if s.shared != nil {
+		return s.replaceShared([]string{"editor", "viewer"}, defaultPolicies, true)
+	}
 
 	for _, policy := range defaultPolicies {
 		if policy.role == "admin" {
@@ -363,6 +412,13 @@ func (s *PermissionService) SyncUserRoles(userID uint) error {
 		return nil // Skip if Casbin is not available
 	}
 
+	if s.shared != nil {
+		return s.syncSharedRoles(userID)
+	}
+	// Keep a concurrent sign-in from re-adding a superseded role while
+	// another request is replacing the user's group memberships.
+	s.reloadMu.Lock()
+	defer s.reloadMu.Unlock()
 	userSubject := fmt.Sprintf("user:%d", userID)
 
 	// Remove all existing grouping policies for this user
@@ -501,12 +557,34 @@ func (s *PermissionService) GetLogicalPermissionsForRole(role string) ([]string,
 	return logicalPermissionsFromPolicies(policies), nil
 }
 
+func validateLogicalPermissions(names []string) error {
+	for _, name := range names {
+		if _, ok := policiesForLogicalPermission(name); !ok {
+			return fmt.Errorf("unknown permission: %s", name)
+		}
+	}
+	return nil
+}
+
 // SetLogicalPermissionsForRole replaces a role's Casbin policies from logical permission names
 func (s *PermissionService) SetLogicalPermissionsForRole(role string, permissions []string) error {
 	if s.enforcer == nil {
 		return fmt.Errorf("Casbin enforcer not available")
 	}
 
+	if err := validateLogicalPermissions(permissions); err != nil {
+		return err
+	}
+	if s.shared != nil {
+		var rules []rolePolicy
+		for _, name := range permissions {
+			entries, _ := policiesForLogicalPermission(name)
+			for _, entry := range entries {
+				rules = append(rules, rolePolicy{role, entry.Object, entry.Action})
+			}
+		}
+		return s.replaceShared([]string{role}, rules, false)
+	}
 	if err := s.ClearRolePolicies(role); err != nil {
 		return err
 	}
@@ -518,10 +596,7 @@ func (s *PermissionService) SetLogicalPermissionsForRole(role string, permission
 		}
 		seen[name] = true
 
-		policies, ok := policiesForLogicalPermission(name)
-		if !ok {
-			return fmt.Errorf("unknown permission: %s", name)
-		}
+		policies, _ := policiesForLogicalPermission(name)
 		for _, policy := range policies {
 			if err := s.addPolicyIfNotExists(role, policy.Object, policy.Action); err != nil {
 				return err
@@ -530,4 +605,19 @@ func (s *PermissionService) SetLogicalPermissionsForRole(role string, permission
 	}
 
 	return nil
+}
+
+// Fail closed in installations without Casbin. Both the diagnosis and the
+// create permission are required, including for a custom role.
+func (s *PermissionService) CanCreateSnapshot(user uint, ns, claim string) bool {
+	if s == nil || s.enforcer == nil || user == 0 {
+		return false
+	}
+	path := "/api/v1/storage/claims/" + ns + "/" + claim
+	allowed, err := s.CheckPermission(user, path, "GET")
+	if !allowed || err != nil {
+		return false
+	}
+	allowed, err = s.CheckPermission(user, path+"/snapshots", "POST")
+	return err == nil && allowed
 }

@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/ciliverse/cilikube/internal/service"
+	"github.com/ciliverse/cilikube/pkg/auth"
 	"github.com/ciliverse/cilikube/pkg/k8s"
 	"github.com/ciliverse/cilikube/pkg/utils"
 	"github.com/gin-gonic/gin"
@@ -18,21 +19,41 @@ func NewHelmHandler(svc *service.HelmService, cm *k8s.ClusterManager) *HelmHandl
 	return &HelmHandler{service: svc, clusterManager: cm}
 }
 
-func (h *HelmHandler) clusterID(c *gin.Context) string {
-	return c.Query("clusterId")
+func (h *HelmHandler) target(c *gin.Context, namespace string) (string, bool) {
+	id := k8s.RequestClusterID(c, h.clusterManager)
+	auth.SetAuditTarget(c, id, namespace)
+	if !k8s.AllowClusterAccess(c, id, namespace) {
+		utils.ApiError(c, http.StatusForbidden, "access denied for this cluster or namespace")
+		return "", false
+	}
+	return id, true
 }
 
 func (h *HelmHandler) ListReleases(c *gin.Context) {
-	releases, err := h.service.ListReleases(h.clusterID(c), c.Query("namespace"))
+	id, ok := h.target(c, c.Query("namespace"))
+	if !ok {
+		return
+	}
+	releases, err := h.service.ListReleases(id, c.Query("namespace"))
 	if err != nil {
 		utils.ApiError(c, http.StatusBadRequest, err.Error())
 		return
 	}
-	utils.ApiSuccess(c, releases, "ok")
+	visible := releases[:0]
+	for _, release := range releases {
+		if k8s.AllowClusterAccess(c, id, release.Namespace) {
+			visible = append(visible, release)
+		}
+	}
+	utils.ApiSuccess(c, visible, "ok")
 }
 
 func (h *HelmHandler) GetRelease(c *gin.Context) {
-	detail, err := h.service.GetRelease(h.clusterID(c), c.Param("namespace"), c.Param("name"))
+	id, ok := h.target(c, c.Param("namespace"))
+	if !ok {
+		return
+	}
+	detail, err := h.service.GetRelease(id, c.Param("namespace"), c.Param("name"))
 	if err != nil {
 		utils.ApiError(c, http.StatusBadRequest, err.Error())
 		return
@@ -46,7 +67,11 @@ func (h *HelmHandler) InstallRelease(c *gin.Context) {
 		utils.ApiError(c, http.StatusBadRequest, err.Error())
 		return
 	}
-	out, err := h.service.Install(h.clusterID(c), req)
+	id, ok := h.target(c, req.Namespace)
+	if !ok {
+		return
+	}
+	out, err := h.service.Install(id, req)
 	if err != nil {
 		utils.ApiError(c, http.StatusBadRequest, err.Error())
 		return
@@ -54,35 +79,32 @@ func (h *HelmHandler) InstallRelease(c *gin.Context) {
 	utils.ApiSuccess(c, gin.H{"output": out}, "installed")
 }
 
-func (h *HelmHandler) UpgradeRelease(c *gin.Context) {
-	var req service.HelmUpgradeRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		utils.ApiError(c, http.StatusBadRequest, err.Error())
-		return
+func (h *HelmHandler) ChangeRelease(rollback, dry bool) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		var req service.HelmUpgradeRequest
+		if c.Query("clusterId") == "" || c.ShouldBindJSON(&req) != nil || rollback != (req.Revision > 0) {
+			utils.ApiError(c, 400, "invalid release operation")
+			return
+		}
+		id, ok := h.target(c, c.Param("namespace"))
+		if !ok {
+			return
+		}
+		out, err := h.service.ChangeRelease(id, c.Param("namespace"), c.Param("name"), req, dry)
+		if err != nil {
+			utils.ApiError(c, 400, err.Error())
+			return
+		}
+		utils.ApiSuccess(c, out, "ok")
 	}
-	out, err := h.service.Upgrade(h.clusterID(c), c.Param("namespace"), c.Param("name"), req)
-	if err != nil {
-		utils.ApiError(c, http.StatusBadRequest, err.Error())
-		return
-	}
-	utils.ApiSuccess(c, gin.H{"output": out}, "upgraded")
-}
-
-func (h *HelmHandler) RollbackRelease(c *gin.Context) {
-	var body struct {
-		Revision string `json:"revision"`
-	}
-	_ = c.ShouldBindJSON(&body)
-	out, err := h.service.Rollback(h.clusterID(c), c.Param("namespace"), c.Param("name"), body.Revision)
-	if err != nil {
-		utils.ApiError(c, http.StatusBadRequest, err.Error())
-		return
-	}
-	utils.ApiSuccess(c, gin.H{"output": out}, "rolled back")
 }
 
 func (h *HelmHandler) UninstallRelease(c *gin.Context) {
-	out, err := h.service.Uninstall(h.clusterID(c), c.Param("namespace"), c.Param("name"))
+	id, ok := h.target(c, c.Param("namespace"))
+	if !ok {
+		return
+	}
+	out, err := h.service.Uninstall(id, c.Param("namespace"), c.Param("name"))
 	if err != nil {
 		utils.ApiError(c, http.StatusBadRequest, err.Error())
 		return

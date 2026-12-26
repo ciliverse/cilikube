@@ -2,6 +2,7 @@ import { useSyncExternalStore } from 'react'
 import { listCustomThemes } from './customThemes'
 import {
   BUILTIN_THEMES,
+  DEFAULT_THEME_ID,
   getStoredThemeId,
   resolveTheme,
   setThemeId,
@@ -17,7 +18,7 @@ export function useTheme(): {
   customs: Theme[]
   setTheme: (id: string) => void
 } {
-  const themeId = useSyncExternalStore(subscribeTheme, getStoredThemeId, () => 'paper')
+  const themeId = useSyncExternalStore(subscribeTheme, getStoredThemeId, () => DEFAULT_THEME_ID)
   const customs = useSyncExternalStore(subscribeTheme, listCustomThemes, () => [])
   return {
     theme: resolveTheme(themeId),

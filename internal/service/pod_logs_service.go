@@ -27,12 +27,12 @@ func (s *PodLogsService) Get(clientset kubernetes.Interface, namespace, name str
 }
 
 // GetPodLogs retrieves Pod log stream
-func (s *PodLogsService) GetPodLogs(clientset kubernetes.Interface, namespace, name string, opts *v1.PodLogOptions) (io.ReadCloser, error) {
+func (s *PodLogsService) GetPodLogs(ctx context.Context, clientset kubernetes.Interface, namespace, name string, opts *v1.PodLogOptions) (io.ReadCloser, error) {
 	if k8s.IsShowcase() {
 		return io.NopCloser(strings.NewReader(showcasePodLogText(namespace, name))), nil
 	}
 	req := clientset.CoreV1().Pods(namespace).GetLogs(name, opts)
-	stream, err := req.Stream(context.Background())
+	stream, err := req.Stream(ctx)
 	if err != nil {
 		return nil, err
 	}

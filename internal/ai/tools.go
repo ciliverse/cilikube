@@ -46,7 +46,7 @@ func toolDefinitions() []toolDef {
 		},
 		{
 			Name:        "get_resource",
-			Description: "Get a single resource as YAML. Secrets/ConfigMaps are redacted.",
+			Description: "Get a single resource as YAML. For Secrets and ConfigMaps only kind, namespace, name and entry count are returned.",
 			Parameters: map[string]interface{}{
 				"type": "object",
 				"properties": map[string]interface{}{
@@ -350,7 +350,7 @@ func toolGetResource(ctx context.Context, client *k8s.Client, args map[string]in
 	switch kind {
 	case "pod", "pods":
 		obj, err = client.Clientset.CoreV1().Pods(ns).Get(ctx, name, metav1.GetOptions{})
-		refs = []ResourceRef{podRef(ns, name, "logs"), podRef(ns, name, "exec")}
+		refs = []ResourceRef{podRef(ns, name, ""), podRef(ns, name, "logs")}
 	case "deployment", "deployments":
 		obj, err = client.Clientset.AppsV1().Deployments(ns).Get(ctx, name, metav1.GetOptions{})
 		refs = []ResourceRef{resourceRef("deployments", ns, name, true, "")}
@@ -364,25 +364,16 @@ func toolGetResource(ctx context.Context, client *k8s.Client, args map[string]in
 		cm, e := client.Clientset.CoreV1().ConfigMaps(ns).Get(ctx, name, metav1.GetOptions{})
 		err = e
 		if cm != nil {
-			redacted := cm.DeepCopy()
-			for k := range redacted.Data {
-				redacted.Data[k] = "***"
-			}
-			for k := range redacted.BinaryData {
-				redacted.BinaryData[k] = []byte("***")
-			}
-			obj = redacted
+			// Annotations such as last-applied-configuration can contain a
+			// second copy of the payload. Do not serialize the original object.
+			obj = configSummary("ConfigMap", cm, len(cm.Data)+len(cm.BinaryData))
 			refs = []ResourceRef{resourceRef("configmaps", ns, name, true, "")}
 		}
 	case "secret", "secrets":
 		sec, e := client.Clientset.CoreV1().Secrets(ns).Get(ctx, name, metav1.GetOptions{})
 		err = e
 		if sec != nil {
-			redacted := sec.DeepCopy()
-			for k := range redacted.Data {
-				redacted.Data[k] = []byte("***")
-			}
-			obj = redacted
+			obj = configSummary("Secret", sec, len(sec.Data)+len(sec.StringData))
 			refs = []ResourceRef{resourceRef("secrets", ns, name, true, "")}
 		}
 	case "namespace", "namespaces":
@@ -410,6 +401,13 @@ func toolGetResource(ctx context.Context, client *k8s.Client, args map[string]in
 		}
 	}
 	return toolResult{Text: text, Resources: refs}, nil
+}
+
+func configSummary(kind string, obj metav1.Object, entries int) map[string]any {
+	return map[string]any{
+		"kind": kind, "metadata": map[string]string{"namespace": obj.GetNamespace(), "name": obj.GetName()},
+		"entryCount": entries,
+	}
 }
 
 func toolPodLogs(ctx context.Context, client *k8s.Client, args map[string]interface{}, zh bool) (toolResult, error) {
@@ -445,7 +443,6 @@ func toolPodLogs(ctx context.Context, client *k8s.Client, args map[string]interf
 		Text: text,
 		Resources: []ResourceRef{
 			podRef(ns, name, "logs"),
-			podRef(ns, name, "exec"),
 		},
 	}, nil
 }

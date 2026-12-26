@@ -39,6 +39,31 @@ export type Theme = {
 
 export const BUILTIN_THEMES: Theme[] = [
   {
+    id: 'harbor',
+    name: 'Harbor',
+    mode: 'light',
+    colors: {
+      bg: '#f5f7fa',
+      bgPanel: '#ffffff',
+      bgPanelSolid: '#ffffff',
+      primary: '#087c70',
+      primaryDim: '#17665f',
+      secondary: '#b45309',
+      red: '#c4364e',
+      green: '#128151',
+      text: '#192738',
+      textDim: '#607084',
+      line: '#e1e7ee',
+      mist: '#f0f4f8',
+    },
+    terminal: {
+      bg: '#f8fafc',
+      fg: '#192738',
+      cursor: '#087c70',
+      selection: 'rgba(8,124,112,0.2)',
+    },
+  },
+  {
     id: 'graphite',
     name: 'Graphite',
     mode: 'light',
@@ -274,7 +299,7 @@ export const BUILTIN_THEMES: Theme[] = [
   },
 ]
 
-export const DEFAULT_THEME_ID = 'paper'
+export const DEFAULT_THEME_ID = 'harbor'
 export const THEME_STORAGE_KEY = 'cilikube_theme'
 
 export function hexToRgba(hex: string, alpha: number): string {
@@ -351,7 +376,7 @@ export function applyTheme(theme: Theme): void {
   set('--color-ink', c.text)
   set('--color-ink-soft', c.textDim)
   set('--color-mist', c.mist ?? hexToRgba(c.primary, light ? 0.11 : 0.09))
-  set('--color-ambient', c.mist ?? hexToRgba(c.primary, light ? 0.14 : 0.1))
+  set('--color-ambient', c.line ? 'transparent' : hexToRgba(c.primary, light ? 0.14 : 0.1))
   // Neutral themes drop the graph-paper overlay; panels on a gray field carry the depth.
   set('--color-grid-line', c.line ? 'transparent' : hexToRgba(c.primary, light ? 0.12 : 0.08))
   set('--color-selection', hexToRgba(c.primary, light ? 0.26 : 0.32))

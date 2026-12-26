@@ -38,6 +38,7 @@ export type TimelineResponse = {
   to: string
   groupBy: string
   groups: TimelineGroup[]
+  coverage?: { podsTruncated: boolean; eventsTruncated: boolean; eventsUnavailable: boolean; collectedAt: string }
   sampling: {
     enabled: boolean
     heartbeatSeconds: number

@@ -40,7 +40,7 @@ function needsNodePortDialog(next: ServiceType) {
   return next === 'NodePort' || next === 'LoadBalancer'
 }
 
-export function applyServiceTypeSpec(
+function applyServiceTypeSpec(
   live: any,
   type: ServiceType,
   nodePorts?: Array<number | undefined>,

@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { Link } from 'react-router-dom'
 import { listClusters, updateCluster, type ClusterItem } from '@/api/cluster'
 import { apiDelete, apiGet, apiPost } from '@/lib/api'
 import { useAuth } from '@/store/auth'
@@ -214,7 +215,19 @@ export function ClustersPage() {
 
   return (
     <div className="flex w-full min-w-0 flex-col gap-4">
-      <PageHeader title={t('clusters.title')} subtitle={t('clusters.subtitle')} />
+      <PageHeader
+        title={t('clusters.title')}
+        subtitle={t('clusters.subtitle')}
+        action={
+          isAdmin ? (
+            <Link to="/provision">
+              <Button type="button" variant="outline">
+                {t('clusters.installNew')}
+              </Button>
+            </Link>
+          ) : null
+        }
+      />
       {err ? (
         <div className="rounded border border-danger/30 bg-danger/10 px-4 py-2 text-sm text-danger">{err}</div>
       ) : null}
@@ -234,6 +247,14 @@ export function ClustersPage() {
             <li>{t('clusters.guideStep4')}</li>
           </ol>
           <p className="text-xs text-text-dim">{t('clusters.emptyHint')}</p>
+          {isAdmin ? (
+            <p className="text-sm text-text">
+              {t('clusters.installHint')}{' '}
+              <Link to="/provision" className="font-semibold text-cyan underline">
+                {t('clusters.installNew')}
+              </Link>
+            </p>
+          ) : null}
         </Card>
       ) : null}
 

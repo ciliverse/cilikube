@@ -155,7 +155,7 @@ func (h *RoleManagementHandler) AssignRoleToUser(c *gin.Context) {
 
 	err := h.roleService.AssignRoleToUser(req.UserID, req.RoleID, currentUserID)
 	if err != nil {
-		utils.ApiError(c, http.StatusBadRequest, "Failed to assign role", err.Error())
+		writeRoleChangeError(c, err)
 		return
 	}
 
@@ -183,7 +183,7 @@ func (h *RoleManagementHandler) RemoveRoleFromUser(c *gin.Context) {
 
 	err := h.roleService.RemoveRoleFromUser(req.UserID, req.RoleID, currentUserID)
 	if err != nil {
-		utils.ApiError(c, http.StatusBadRequest, "Failed to remove role", err.Error())
+		writeRoleChangeError(c, err)
 		return
 	}
 
@@ -287,6 +287,17 @@ func (h *RoleManagementHandler) GetAvailablePermissions(c *gin.Context) {
 				{"name": "write:secrets", "display_name": "Manage Secrets", "description": "Manage secrets"},
 				{"name": "read:pv", "display_name": "View PVs", "description": "View persistent volumes"},
 				{"name": "write:pv", "display_name": "Manage PVs", "description": "Manage persistent volumes"},
+			},
+		},
+		{
+			"name":         "operations",
+			"display_name": "Diagnostics and snapshots",
+			"permissions": []gin.H{
+				{"name": "read:compliance", "display_name": "Read Trivy and Kyverno summaries"},
+				{"name": "read:loghistory", "display_name": "Query historical logs in authorized namespaces"},
+				{"name": "read:volumerecovery", "display_name": "View recovery points and volume evidence"},
+				{"name": "read:claimdiagnosis", "display_name": "Inspect PVC bindings and snapshots"},
+				{"name": "write:volumesnapshots", "display_name": "Preview and create volume snapshots with diagnostic and cluster-wide access"},
 			},
 		},
 		{

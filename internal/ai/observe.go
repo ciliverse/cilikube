@@ -93,9 +93,9 @@ func toolScanHealth(ctx context.Context, client *k8s.Client, args map[string]int
 	}
 	if podHits == 0 {
 		if zh {
-			lines = append(lines, "pod：没有 CrashLoop / ImagePull / Pending / Failed")
+			lines = append(lines, "pod：未发现 CrashLoop、ImagePull、Pending、Failed 或 NotReady")
 		} else {
-			lines = append(lines, "pods: no CrashLoop, ImagePull, Pending, or Failed")
+			lines = append(lines, "pods: no CrashLoop, ImagePull, Pending, Failed or NotReady")
 		}
 	}
 
@@ -190,23 +190,47 @@ func scanMore(zh bool, kind string) string {
 	return "... more " + kind + " truncated"
 }
 
+// Use the same failure for the reported reason and log sample. A container
+// still being created must not hide a failing init container or sidecar.
+func problemContainer(p *corev1.Pod) (*corev1.ContainerStatus, string, string) {
+	var waiting *corev1.ContainerStatus
+	for _, group := range [][]corev1.ContainerStatus{p.Status.InitContainerStatuses, p.Status.ContainerStatuses} {
+		for i := range group {
+			c := &group[i]
+			if w := c.State.Waiting; w != nil && w.Reason != "" && w.Reason != "ContainerCreating" && w.Reason != "PodInitializing" {
+				if c.LastTerminationState.Terminated != nil {
+					return c, w.Reason, w.Message
+				}
+				if waiting == nil {
+					waiting = c
+				}
+			}
+			if term := c.State.Terminated; term != nil && (term.ExitCode != 0 || term.Reason != "" && term.Reason != "Completed") {
+				reason := term.Reason
+				if reason == "" || reason == "Completed" {
+					reason = "Error"
+				}
+				return c, reason, term.Message
+			}
+		}
+	}
+	if waiting != nil {
+		return waiting, waiting.State.Waiting.Reason, waiting.State.Waiting.Message
+	}
+	return nil, "", ""
+}
+
 func podIssue(p *corev1.Pod) (reason, detail string, bad bool) {
 	if p.Status.Phase == corev1.PodSucceeded {
 		return "", "", false
 	}
-	statuses := append([]corev1.ContainerStatus{}, p.Status.InitContainerStatuses...)
-	statuses = append(statuses, p.Status.ContainerStatuses...)
-	for _, c := range statuses {
-		if c.State.Waiting != nil {
-			r := c.State.Waiting.Reason
-			if r != "" && r != "ContainerCreating" && r != "PodInitializing" {
-				return r, c.State.Waiting.Message, true
-			}
-		}
-		if c.State.Terminated != nil {
-			r := c.State.Terminated.Reason
-			if r != "" && r != "Completed" {
-				return r, c.State.Terminated.Message, true
+	if issue, reason, detail := problemContainer(p); issue != nil {
+		return reason, detail, true
+	}
+	if p.Status.Phase == corev1.PodRunning {
+		for _, c := range p.Status.Conditions {
+			if c.Type == corev1.PodReady && c.Status != corev1.ConditionTrue {
+				return "NotReady", c.Message, true
 			}
 		}
 	}
@@ -271,6 +295,9 @@ func warningEvents(items []corev1.Event) []corev1.Event {
 }
 
 func eventTime(e corev1.Event) time.Time {
+	if e.Series != nil && !e.Series.LastObservedTime.IsZero() {
+		return e.Series.LastObservedTime.Time
+	}
 	if !e.LastTimestamp.IsZero() {
 		return e.LastTimestamp.Time
 	}

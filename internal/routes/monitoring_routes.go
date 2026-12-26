@@ -18,12 +18,14 @@ func RegisterMonitoringRoutes(router *gin.RouterGroup, monitoringService *servic
 			monitoring.GET("/dashboard", h.GetDashboardData)
 			monitoring.GET("/security", h.GetSecurityOverview)
 			monitoring.GET("/alerts", h.GetAlerts)
+			monitoring.GET("/alert-history", h.AlertHistory)
+			router.POST("/admin/alerts/:id/actions", h.ChangeAlert)
 			monitoring.GET("/metrics/history", h.GetMetricsHistory)
 		}
 	}
 
 	if prometheusService != nil {
-		ph := handlers.NewPrometheusHandler(prometheusService)
+		ph := handlers.NewPrometheusHandler(prometheusService, k8sManager)
 		prom := router.Group("/prometheus")
 		{
 			prom.GET("/status", ph.GetStatus)
@@ -33,6 +35,7 @@ func RegisterMonitoringRoutes(router *gin.RouterGroup, monitoringService *servic
 	}
 
 	if k8sManager != nil {
+		router.GET("/monitoring/capabilities", handlers.ClusterCapabilities(k8sManager, prometheusService))
 		ih := handlers.NewInformerHandler(k8sManager)
 		informers := router.Group("/informers")
 		{

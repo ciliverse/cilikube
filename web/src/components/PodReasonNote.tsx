@@ -31,8 +31,8 @@ export function PodReasonNote({
   const title = message ? `${explain} — ${message}` : explain
   if (!verbose) {
     return (
-      <div className="mt-1 max-w-[18rem] truncate font-mono text-[11px] text-warn" title={title}>
-        {reason}
+      <div className="mt-1 max-w-[18rem] truncate text-[11px] text-text-dim" title={title}>
+        {explain}
       </div>
     )
   }

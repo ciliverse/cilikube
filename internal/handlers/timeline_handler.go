@@ -29,10 +29,7 @@ func (h *TimelineHandler) GetTimeline(c *gin.Context) {
 	if !ok {
 		return
 	}
-	clusterID := strings.TrimSpace(c.Query("clusterId"))
-	if clusterID == "" && h.clusterManager != nil {
-		clusterID = h.clusterManager.GetActiveClusterID()
-	}
+	clusterID := k8s.RequestClusterID(c, h.clusterManager)
 
 	to := time.Now().UTC()
 	from := to.Add(-15 * time.Minute)
@@ -89,9 +86,10 @@ func (h *TimelineHandler) GetTimeline(c *gin.Context) {
 // @Tags Timeline
 // @Router /api/v1/timeline/meta [get]
 func (h *TimelineHandler) GetMeta(c *gin.Context) {
-	clusterID := strings.TrimSpace(c.Query("clusterId"))
-	if clusterID == "" && h.clusterManager != nil {
-		clusterID = h.clusterManager.GetActiveClusterID()
+	clusterID := k8s.RequestClusterID(c, h.clusterManager)
+	if clusterID == "" || !k8s.AllowClusterAccess(c, clusterID, "*") {
+		utils.ApiError(c, http.StatusForbidden, "access denied for this cluster")
+		return
 	}
 	utils.ApiSuccess(c, h.service.Meta(clusterID), "ok")
 }

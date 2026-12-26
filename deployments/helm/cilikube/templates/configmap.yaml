@@ -1,3 +1,17 @@
+{{- if and (or .Values.autoscaling.enabled (gt (int .Values.backend.replicas) 1)) (not .Values.highAvailability) -}}
+{{- fail "Multiple backend replicas or autoscaling require highAvailability=true and shared PostgreSQL" -}}
+{{- end -}}
+{{- if .Values.highAvailability -}}
+{{- if or (ne .Values.database.type "postgresql") (not .Values.secrets.existingSecret) -}}
+{{- fail "HA requires database.type=postgresql and secrets.existingSecret" -}}
+{{- end -}}
+{{- if or (not .Values.persistence.enabled) (ne .Values.persistence.accessMode "ReadWriteMany") -}}
+{{- fail "HA requires shared ReadWriteMany storage for uploads and offline bundles" -}}
+{{- end -}}
+{{- if and .Values.autoscaling.enabled (or (lt (int .Values.autoscaling.minReplicas) 2) (gt (int .Values.autoscaling.minReplicas) (int .Values.autoscaling.maxReplicas))) -}}
+{{- fail "HA autoscaling requires 2 <= minReplicas <= maxReplicas" -}}
+{{- end -}}
+{{- end -}}
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -6,19 +20,67 @@ metadata:
     {{- include "cilikube.labels" . | nindent 4 }}
 data:
   config.yaml: |
+    high_availability: {{ .Values.highAvailability }}
+    {{- if .Values.oidc.enabled }}
+    {{- if not (and (hasPrefix "https://" .Values.oidc.issuer) (hasPrefix "https://" .Values.oidc.redirectUrl) (hasSuffix "/login/oidc/callback" .Values.oidc.redirectUrl)) }}
+    {{- fail "OIDC requires an HTTPS issuer and an HTTPS callback ending in /login/oidc/callback" }}
+    {{- end }}
+    {{- if or (lt (int .Values.oidc.sessionMinutes) 1) (gt (int .Values.oidc.sessionMinutes) 60) (not (has "openid" .Values.oidc.scopes)) (has "offline_access" .Values.oidc.scopes) }}
+    {{- fail "OIDC requires a 1-60 minute session and openid scope without offline_access" }}
+    {{- end }}
+    oidc:
+      enabled: true
+      name: {{ .Values.oidc.name | quote }}
+      issuer: {{ .Values.oidc.issuer | quote }}
+      client_id: {{ required "OIDC requires oidc.clientId" .Values.oidc.clientId | quote }}
+      redirect_url: {{ .Values.oidc.redirectUrl | quote }}
+      session_minutes: {{ .Values.oidc.sessionMinutes }}
+      public_client: {{ .Values.oidc.publicClient }}
+      scopes: {{ .Values.oidc.scopes | toJson }}
+      groups_claim: {{ .Values.oidc.groupsClaim | quote }}
+      endpoint_origins: {{ .Values.oidc.endpointOrigins | toJson }}
+    {{- end }}
+    storage:
+      type: database
     server:
       port: "8080"
       read_timeout: 30
-      write_timeout: 30
+      write_timeout: 120
       mode: {{ .Values.config.serverMode | quote }}
-      encryptionKey: {{ .Values.secrets.encryptionKey | quote }}
     kubernetes:
       kubeconfig: in-cluster
     database:
       enabled: true
-      type: sqlite
+      type: {{ .Values.database.type }}
+      {{- if eq .Values.database.type "postgresql" }}
+      host: {{ required "PostgreSQL requires database.host" .Values.database.host | quote }}
+      port: {{ .Values.database.port }}
+      username: {{ .Values.database.username | quote }}
+      database: {{ .Values.database.database | quote }}
+      sslmode: verify-full
+      {{- if .Values.database.caSecret }}
+      sslrootcert: /app/pg-ca/ca.crt
+      {{- end }}
+      {{- else }}
       database: /app/data/cilikube.db
+      {{- end }}
     jwt:
-      secret_key: {{ .Values.secrets.jwtSecret | quote }}
       expire_duration: {{ .Values.config.jwtExpire }}
       issuer: cilikube
+    security:
+      audit:
+        log_login_attempts: true
+        log_api_calls: true
+        log_admin_actions: true
+        retention_days: {{ (.Values.audit | default dict).retentionDays | default 90 }}
+        auto_prune: {{ (.Values.audit | default dict).autoPrune | default false }}
+    addon_ranges: {{ .Values.addonRanges | default dict | toJson }}
+    opencost:
+      allocation_urls: {{ (.Values.opencost | default dict).allocationURLs | default dict | toJson }}
+      namespace_projects: {{ (.Values.opencost | default dict).namespaceProjects | default dict | toJson }}
+    loki: {{ (.Values.loki | default dict).sources | default dict | toJson }}
+    prometheus:
+      enabled: {{ .Values.prometheus.enabled }}
+      url: {{ .Values.prometheus.url | quote }}
+      cluster_urls: {{ .Values.prometheus.clusterURLs | toJson }}
+      timeout: {{ .Values.prometheus.timeout | quote }}

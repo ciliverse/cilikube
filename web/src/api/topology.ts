@@ -34,11 +34,12 @@ export type TopologyGraph = {
 export type TopologyTrafficEdge = {
   source: string
   target: string
-  rps: number
+  rps: number | null
   mode: string
 }
 
 export type TopologyTraffic = {
+  sampledAt: string
   namespace: string
   mode: string
   edges: TopologyTrafficEdge[]

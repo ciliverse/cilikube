@@ -87,8 +87,14 @@ func (h *KubectlShellHandler) Shell(c *gin.Context) {
 	}
 	file.Close()
 
-	cmd := exec.Command("kubectl", "--kubeconfig", kubeconfigPath)
-	cmd.Env = append(os.Environ(), "TERM=xterm-256color")
+	// kubectl with only --kubeconfig prints help and exits. An interactive shell
+	// keeps the session open so the admin can type kubectl commands.
+	shell, shellArgs := "bash", []string{"-i"}
+	if _, err := exec.LookPath(shell); err != nil {
+		shell, shellArgs = "sh", []string{"-i"}
+	}
+	cmd := exec.Command(shell, shellArgs...)
+	cmd.Env = append(os.Environ(), "KUBECONFIG="+kubeconfigPath, "TERM=xterm-256color")
 	ptmx, err := pty.StartWithSize(cmd, &pty.Winsize{Rows: 32, Cols: 120})
 	if err != nil {
 		_ = ws.WriteMessage(websocket.TextMessage, []byte(fmt.Sprintf("pty: %v\r\n", err)))
@@ -101,6 +107,7 @@ func (h *KubectlShellHandler) Shell(c *gin.Context) {
 		}
 	}()
 	logShell(h.audit, c, "kubectl", "")
+	_ = ws.WriteMessage(websocket.TextMessage, []byte("KUBECONFIG is set for this cluster. Type kubectl commands.\r\n"))
 
 	go func() {
 		buf := make([]byte, 4096)

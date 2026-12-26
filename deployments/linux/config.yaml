@@ -1,0 +1,27 @@
+# Launch from the extracted bundle root. Keep keys outside the installation.
+server:
+  host: 127.0.0.1
+  port: "8080"
+  mode: release
+  web_root: ./web
+  read_timeout: 30
+  write_timeout: 120
+kubernetes:
+  kubeconfig: ./data/kubeconfig
+database:
+  enabled: true
+  type: sqlite
+  database: ./data/cilikube.db
+storage:
+  type: database
+jwt:
+  expire_duration: 24h
+  issuer: cilikube
+oauth:
+  allow_registration: false
+  auto_link_accounts: false
+ai:
+  enabled: true
+  provider: mock
+  model: mock
+clusters: []

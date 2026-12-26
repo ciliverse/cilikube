@@ -477,6 +477,15 @@ func TestAuthService_AccountLockout(t *testing.T) {
 		Password: "wrongpassword",
 	}
 
+	correctRequest := &models.LoginRequest{
+		Username: "testuser",
+		Password: "password123",
+	}
+	_, err = authService.Login(loginRequest, "127.0.0.1", "test-agent")
+	require.ErrorContains(t, err, "invalid username or password")
+	_, err = authService.Login(correctRequest, "127.0.0.1", "test-agent")
+	require.NoError(t, err)
+
 	// First 4 attempts should fail normally
 	for i := 0; i < 4; i++ {
 		_, err := authService.Login(loginRequest, "127.0.0.1", "test-agent")
@@ -495,10 +504,6 @@ func TestAuthService_AccountLockout(t *testing.T) {
 	assert.Contains(t, err.Error(), "account is temporarily locked")
 
 	// Even correct password should be rejected when locked
-	correctRequest := &models.LoginRequest{
-		Username: "testuser",
-		Password: "password123",
-	}
 	_, err = authService.Login(correctRequest, "127.0.0.1", "test-agent")
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "account is temporarily locked")
@@ -593,13 +598,10 @@ func TestAuthService_UserManagement(t *testing.T) {
 	})
 
 	t.Run("Update user status", func(t *testing.T) {
-		// Get a user to update
-		users, _, err := authService.GetUserList(1, 1)
+		user, err := testStore.GetUserByUsername("user1")
 		require.NoError(t, err)
-		require.Len(t, users, 1)
-
-		userID := users[0].ID
-		originalStatus := users[0].IsActive
+		userID := user.ID
+		originalStatus := user.IsActive
 
 		// Update status
 		err = authService.UpdateUserStatus(userID, !originalStatus)
@@ -612,12 +614,9 @@ func TestAuthService_UserManagement(t *testing.T) {
 	})
 
 	t.Run("Delete user", func(t *testing.T) {
-		// Get a user to delete
-		users, _, err := authService.GetUserList(1, 1)
+		user, err := testStore.GetUserByUsername("user2")
 		require.NoError(t, err)
-		require.Len(t, users, 1)
-
-		userID := users[0].ID
+		userID := user.ID
 
 		// Delete user
 		err = authService.DeleteUser(userID)

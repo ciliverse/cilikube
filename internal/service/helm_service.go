@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -66,10 +67,12 @@ type HelmInstallRequest struct {
 }
 
 type HelmUpgradeRequest struct {
-	Chart   string `json:"chart"`
-	Repo    string `json:"repo,omitempty"`
-	Version string `json:"version,omitempty"`
-	Values  string `json:"values,omitempty"`
+	Current  int    `json:"current"`
+	Revision int    `json:"revision,omitempty"`
+	Chart    string `json:"chart"`
+	Repo     string `json:"repo,omitempty"`
+	Version  string `json:"version,omitempty"`
+	Values   string `json:"values,omitempty"`
 }
 
 type HelmRepo struct {
@@ -163,10 +166,12 @@ func (s *HelmService) runHelm(kubeconfig string, args ...string) ([]byte, error)
 		return nil, fmt.Errorf("helm CLI not found on API host: %w", err)
 	}
 	full := append([]string{"--kubeconfig", kubeconfig}, args...)
-	cmd := exec.Command("helm", full...)
-	out, err := cmd.CombinedOutput()
+	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "helm", full...)
+	out, err := cmd.Output()
 	if err != nil {
-		return out, fmt.Errorf("helm %s: %v: %s", strings.Join(args, " "), err, strings.TrimSpace(string(out)))
+		return nil, fmt.Errorf("helm %s failed, check release, repository and cluster access", args[0])
 	}
 	return out, nil
 }
@@ -196,25 +201,9 @@ func (s *HelmService) ListReleases(clusterID, namespace string) ([]HelmRelease, 
 	return releases, err
 }
 
-func (s *HelmService) GetRelease(clusterID, namespace, name string) (map[string]any, error) {
-	var result map[string]any
-	err := s.withKubeconfig(clusterID, func(kc string) error {
-		out, err := s.runHelm(kc, "get", "all", name, "-n", namespace, "-o", "json")
-		if err != nil {
-			// fallback: status
-			out, err = s.runHelm(kc, "status", name, "-n", namespace, "-o", "json")
-			if err != nil {
-				return err
-			}
-		}
-		return json.Unmarshal(out, &result)
-	})
-	return result, err
-}
-
 func (s *HelmService) Install(clusterID string, req HelmInstallRequest) (string, error) {
-	if req.Name == "" || req.Chart == "" || req.Namespace == "" {
-		return "", fmt.Errorf("name, chart, and namespace are required")
+	if !validRelease(req.Namespace, req.Name) || validateChartRef(req.Chart) != nil || validateChartVersion(req.Version) != nil {
+		return "", fmt.Errorf("invalid release, repository/chart, namespace or version")
 	}
 	if showcaseHelmActive() {
 		return "", errShowcaseHelmReadOnly
@@ -254,60 +243,8 @@ func (s *HelmService) Install(clusterID string, req HelmInstallRequest) (string,
 			defer os.Remove(valuesFile)
 			args = append(args, "-f", valuesFile)
 		}
-		out, err := s.runHelm(kc, args...)
-		output = string(out)
-		return err
-	})
-	return output, err
-}
-
-func (s *HelmService) Upgrade(clusterID, namespace, name string, req HelmUpgradeRequest) (string, error) {
-	if req.Chart == "" {
-		return "", fmt.Errorf("chart is required")
-	}
-	if showcaseHelmActive() {
-		return "", errShowcaseHelmReadOnly
-	}
-	var output string
-	err := s.withKubeconfig(clusterID, func(kc string) error {
-		args := []string{"upgrade", name, req.Chart, "-n", namespace}
-		if req.Version != "" {
-			args = append(args, "--version", req.Version)
-		}
-		if req.Values != "" {
-			f, err := os.CreateTemp("", "cilikube-values-*.yaml")
-			if err != nil {
-				return err
-			}
-			path := f.Name()
-			if _, err := f.WriteString(req.Values); err != nil {
-				f.Close()
-				os.Remove(path)
-				return err
-			}
-			f.Close()
-			defer os.Remove(path)
-			args = append(args, "-f", path)
-		}
-		out, err := s.runHelm(kc, args...)
-		output = string(out)
-		return err
-	})
-	return output, err
-}
-
-func (s *HelmService) Rollback(clusterID, namespace, name, revision string) (string, error) {
-	if showcaseHelmActive() {
-		return "", errShowcaseHelmReadOnly
-	}
-	var output string
-	err := s.withKubeconfig(clusterID, func(kc string) error {
-		args := []string{"rollback", name, "-n", namespace}
-		if revision != "" {
-			args = append(args, revision)
-		}
-		out, err := s.runHelm(kc, args...)
-		output = string(out)
+		_, err := s.runHelm(kc, args...)
+		output = "installed"
 		return err
 	})
 	return output, err
@@ -319,8 +256,11 @@ func (s *HelmService) Uninstall(clusterID, namespace, name string) (string, erro
 	}
 	var output string
 	err := s.withKubeconfig(clusterID, func(kc string) error {
-		out, err := s.runHelm(kc, "uninstall", name, "-n", namespace)
-		output = string(out)
+		if !validRelease(namespace, name) {
+			return fmt.Errorf("invalid release")
+		}
+		_, err := s.runHelm(kc, "uninstall", name, "-n", namespace)
+		output = "uninstalled"
 		return err
 	})
 	return output, err

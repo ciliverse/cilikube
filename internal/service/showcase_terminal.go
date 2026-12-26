@@ -16,7 +16,7 @@ func (s *ShowcaseLine) Feed(msg []byte) (echo string, line string, ok bool) {
 	if bytes.HasPrefix(bytes.TrimSpace(msg), []byte(`{"type":"resize"`)) {
 		return "", "", false
 	}
-	var echoed stringsBuilder
+	var echoed bytes.Buffer
 	for _, b := range msg {
 		switch b {
 		case '\r', '\n':
@@ -39,13 +39,6 @@ func (s *ShowcaseLine) Feed(msg []byte) (echo string, line string, ok bool) {
 	}
 	return echoed.String(), "", false
 }
-
-// stringsBuilder avoids importing strings just to accumulate a short echo.
-type stringsBuilder struct{ b []byte }
-
-func (s *stringsBuilder) WriteString(v string) { s.b = append(s.b, v...) }
-func (s *stringsBuilder) WriteByte(v byte)     { s.b = append(s.b, v) }
-func (s *stringsBuilder) String() string       { return string(s.b) }
 
 // RunShowcaseTerminal serves a line-oriented simulated shell over the websocket.
 func RunShowcaseTerminal(ws *websocket.Conn, banner, prompt string, reply func(line string) (string, bool)) {

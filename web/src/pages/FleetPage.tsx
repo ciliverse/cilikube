@@ -1,9 +1,11 @@
-import type { MouseEvent } from 'react'
+import { useState, type MouseEvent } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useMutation, useQueries, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
-import { AlertTriangle, Bot, Cloud, Loader2, Siren } from 'lucide-react'
-import { getFleetSummary, updateCluster, type FleetClusterCard } from '@/api/cluster'
+import {
+  Activity, AlertTriangle, ArrowRight, Bell, Boxes, CircleAlert, Cloud, Loader2, Plus, RefreshCw, Sparkles,
+} from 'lucide-react'
+import { getFleetCard, updateCluster, type FleetClusterCard } from '@/api/cluster'
 import {
   buildFleetFocusHref,
   buildFleetInspectHref,
@@ -11,14 +13,18 @@ import {
 } from '@/lib/aiInvestigate'
 import { useAuth } from '@/store/auth'
 import { useCluster } from '@/store/cluster'
-import { Badge, Button, EmptyState, PageHeader } from '@/components/ui'
+import { Button, EmptyState, HudSelect, PageHeader } from '@/components/ui'
 import { cn } from '@/lib/utils'
 
+import { createReadQueue } from '@/lib/readQueue'
+
+const queue = createReadQueue(4)
 const ENV_PRESETS = ['production', 'staging', 'development', 'demo'] as const
 
 function statusTone(card: FleetClusterCard): 'ok' | 'warn' | 'danger' | 'neutral' {
   // Signal lamp follows the fleet probe, not the stale statusCache string.
   // (Cache may still say "Unavailable: …" / "Initialization failed" while Nodes/Pods list OK.)
+  if (card.forbidden) return 'neutral'
   if (!card.reachable) return 'danger'
   if (
     (card.not_ready_nodes || 0) > 0 ||
@@ -27,7 +33,7 @@ function statusTone(card: FleetClusterCard): 'ok' | 'warn' | 'danger' | 'neutral
   ) {
     return 'warn'
   }
-  return 'ok'
+  return card.partial || card.pods_truncated || card.events_truncated ? 'neutral' : 'ok'
 }
 
 function shortServer(server?: string) {
@@ -64,12 +70,12 @@ function Metric({
   clickTitle?: string
 }) {
   const valueClass = cn(
-    'mt-0.5 font-mono text-[13px] font-semibold',
+    'fleet-value',
     warn ? 'text-warn' : 'text-text',
     onClick && 'underline decoration-dotted underline-offset-2 hover:text-cyan',
   )
   return (
-    <div className="min-w-0">
+    <div className="fleet-metric">
       <div className="hud-label">{label}</div>
       {onClick ? (
         <button
@@ -88,24 +94,6 @@ function Metric({
   )
 }
 
-/** Single traffic-light lamp: green ok · yellow warn · red offline · dim unknown */
-function ClusterSignal({
-  tone,
-  label,
-}: {
-  tone: ReturnType<typeof statusTone>
-  label: string
-}) {
-  return (
-    <span
-      className={cn('cluster-signal', `is-${tone}`)}
-      role="img"
-      aria-label={label}
-      title={label}
-    />
-  )
-}
-
 function signalLabel(
   tone: ReturnType<typeof statusTone>,
   t: (key: string) => string,
@@ -116,27 +104,29 @@ function signalLabel(
   return t('fleet.signalUnknown')
 }
 
-function envTone(env?: string): 'danger' | 'warn' | 'accent' | 'neutral' {
-  const e = (env || '').toLowerCase()
-  if (e === 'production' || e === 'prod') return 'danger'
-  if (e === 'staging' || e === 'stage') return 'warn'
-  if (e === 'demo') return 'accent'
-  return 'neutral'
-}
-
 export function FleetPage() {
   const { t } = useTranslation()
   const navigate = useNavigate()
   const queryClient = useQueryClient()
-  const { isAdmin, canMutate } = useAuth()
+  const { isAdmin, canMutate, user } = useAuth()
   const canWrite = isAdmin || canMutate('clusters')
-  const { clusterId, setClusterId, switching } = useCluster()
-
-  const fleetQ = useQuery({
-    queryKey: ['fleet-summary'],
-    queryFn: getFleetSummary,
-    refetchInterval: 30_000,
+  const { clusterId, setClusterId, switching, clusters: registry, loading, clusterError } = useCluster()
+  const [needle, setNeedle] = useState('')
+  const [issuesOnly, setIssuesOnly] = useState(false)
+  const targets = clusterError ? [] : [...registry].sort((a, b) => a.name.localeCompare(b.name))
+  const probes = useQueries({
+    queries: targets.map(({ id }) => ({
+      queryKey: ['fleet-summary', user?.id ?? user?.username, id],
+      queryFn: ({ signal }: { signal: AbortSignal }) => queue(signal, () => getFleetCard(id, signal)),
+      refetchInterval: 30_000,
+      retry: false,
+    })),
   })
+  const fetching = loading || probes.some(q => q.isFetching)
+  const refresh = () => {
+    void queryClient.invalidateQueries({ queryKey: ['clusters'] })
+    void queryClient.invalidateQueries({ queryKey: ['fleet-summary'] })
+  }
 
   const envMut = useMutation({
     mutationFn: ({ id, environment }: { id: string; environment: string }) =>
@@ -147,15 +137,30 @@ export function FleetPage() {
     },
   })
 
-  const clusters = fleetQ.data?.clusters || []
-  const activeId = fleetQ.data?.active_cluster_id || clusterId
-
+  const clusters = targets.map((target, index) => {
+    const q = probes[index]
+    const card: FleetClusterCard = q.data && !q.isError ? q.data :
+      { id: target.id, name: target.name, reachable: false, error: q.error?.message }
+    return { card, q }
+  })
+  const measured = clusters.filter(c => c.q.isSuccess).map(c => c.card)
+  const confirmed = measured.filter(c => !c.forbidden)
+  const totalFor = (field: 'unhealthy_pods' | 'warning_events') => {
+    const values = measured.filter(c => c[field] != null)
+    if (!values.length) return '—'
+    const incomplete = values.length < clusters.length || values.some(c =>
+      field === 'warning_events' ? c.events_truncated : c.pods_truncated)
+    return (incomplete ? '≥ ' : '') + values.reduce((n, c) => n + (c[field] ?? 0), 0)
+  }
   const rollup = {
     total: clusters.length,
-    reachable: clusters.filter((c) => c.reachable).length,
-    unhealthy: clusters.reduce((n, c) => n + (c.unhealthy_pods || 0), 0),
-    warnings: clusters.reduce((n, c) => n + (c.warning_events || 0), 0),
+    reachable: confirmed.filter(c => c.reachable).length,
+    unhealthy: totalFor('unhealthy_pods'),
+    warnings: totalFor('warning_events'),
   }
+  const visible = clusters.filter(({ card, q }) =>
+    (!issuesOnly || (!q.isPending && statusTone(card) !== 'ok')) &&
+    [card.name, card.environment, card.server].some(text => (text || '').toLowerCase().includes(needle.trim().toLowerCase())))
 
   const openCluster = (id: string) => {
     if (id && id !== clusterId) setClusterId(id)
@@ -193,69 +198,64 @@ export function FleetPage() {
     navigate(buildFleetTourHref())
   }
 
-  const setEnv = (card: FleetClusterCard, env: string, e: MouseEvent) => {
-    e.stopPropagation()
-    e.preventDefault()
-    if (!canWrite || !card.id || envMut.isPending) return
-    const next = card.environment === env ? '' : env
-    envMut.mutate({ id: card.id, environment: next })
-  }
-
   return (
-    <div className="flex w-full min-w-0 flex-col gap-4">
+    <div className="fleet-page flex w-full min-w-0 flex-col gap-4">
       <PageHeader
         title={t('fleet.title')}
         subtitle={t('fleet.subtitle')}
         action={
           <div className="flex flex-wrap items-center gap-2">
             <Button
-              variant="ghost"
-              className="px-3 py-1.5 text-xs"
+              variant="outline"
+              className="h-9 w-9 p-0"
+              title={t('common.refresh')}
+              aria-label={t('common.refresh')}
               type="button"
-              disabled={fleetQ.isFetching}
-              onClick={() => void fleetQ.refetch()}
+              disabled={fetching}
+              onClick={() => refresh()}
             >
-              {fleetQ.isFetching ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null}
-              {t('common.refresh')}
+              <RefreshCw size={15} className={fetching ? 'animate-spin' : ''} />
             </Button>
             <Button
-              className="px-3 py-1.5 text-xs"
+              variant="outline"
+              className="h-9 px-3 text-[13px]"
               type="button"
               disabled={!rollup.reachable || switching}
               title={t('fleet.fleetInspectHint')}
               onClick={openFleetTour}
             >
-              <Bot className="h-3.5 w-3.5" />
+              <Sparkles size={15} className="text-cyan" />
               {t('fleet.fleetInspect')}
             </Button>
             <Link
               to="/clusters"
-              className="inline-flex items-center gap-1 rounded border border-line px-3 py-1.5 text-xs text-cyan hover:bg-cyan/10"
+              className="app-primary inline-flex h-9 items-center gap-1.5 rounded-lg border border-cyan/40 bg-cyan/10 px-3.5 text-[13px] font-medium text-cyan hover:bg-cyan/20"
             >
-              <Cloud className="h-3.5 w-3.5" />
+              <Plus size={16} />
               {t('fleet.manageClusters')}
             </Link>
           </div>
         }
       />
 
-      {fleetQ.isLoading ? (
+      {envMut.error && <p role="alert" className="text-sm text-danger">{envMut.error.message}</p>}
+      {loading ? (
         <div className="flex items-center gap-2 text-sm text-text-dim">
           <Loader2 className="h-4 w-4 animate-spin" />
           {t('common.loading')}
         </div>
       ) : null}
 
-      {fleetQ.isError ? (
+      {clusterError ? (
         <EmptyState>
           <div className="space-y-2">
             <div className="font-semibold text-text">{t('fleet.loadFailed')}</div>
-            <div>{(fleetQ.error as Error)?.message || t('fleet.loadFailedHint')}</div>
+            <div>{clusterError.message || t('fleet.loadFailedHint')}</div>
           </div>
         </EmptyState>
       ) : null}
 
-      {!fleetQ.isLoading && !fleetQ.isError && clusters.length === 0 ? (
+      {!loading && !clusterError && clusters.length === 0 ? (
         <EmptyState>
           <div className="space-y-3">
             <div className="font-semibold text-text">{t('clusters.empty')}</div>
@@ -270,44 +270,46 @@ export function FleetPage() {
         </EmptyState>
       ) : null}
 
-      {!fleetQ.isLoading && !fleetQ.isError && clusters.length > 0 ? (
-        <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+      {!loading && !clusterError && clusters.length > 0 ? (
+        <div className="fleet-rollup">
           {[
-            { label: t('fleet.rollupClusters'), value: rollup.total },
-            { label: t('fleet.rollupReachable'), value: `${rollup.reachable}/${rollup.total}` },
-            {
-              label: t('fleet.rollupUnhealthy'),
-              value: rollup.unhealthy,
-              warn: rollup.unhealthy > 0,
-            },
-            {
-              label: t('fleet.rollupWarnings'),
-              value: rollup.warnings,
-              warn: rollup.warnings > 0,
-            },
-          ].map((item) => (
-            <div
-              key={item.label}
-              className="app-surface rounded-md px-3 py-2.5"
-            >
-              <div className="hud-label">{item.label}</div>
-              <div
-                className={cn(
-                  'mt-1 font-mono text-base font-semibold',
-                  item.warn ? 'text-warn' : 'text-text',
-                )}
-              >
-                {item.value}
+            { label: t('fleet.rollupClusters'), value: rollup.total, icon: Cloud, tone: 'text-cyan' },
+            { label: t('fleet.rollupReachable'), value: !confirmed.length ? '—' :
+              confirmed.length < rollup.total ? '≥ ' + rollup.reachable : rollup.reachable,
+              icon: Activity, tone: rollup.reachable ? 'text-ok' : 'text-text-dim', total: rollup.total },
+            { label: t('fleet.rollupUnhealthy'), value: rollup.unhealthy, icon: CircleAlert, tone: measured.some(c => c.unhealthy_pods) ? 'text-danger' : 'text-text-dim' },
+            { label: t('fleet.rollupWarnings'), value: rollup.warnings, icon: Bell, tone: measured.some(c => c.warning_events) ? 'text-warn' : 'text-text-dim' },
+          ].map(item => (
+            <div key={item.label} className="fleet-stat">
+              <div className={cn('fleet-icon', item.tone)}><item.icon /></div>
+              <div>
+                <div className="text-xs text-text-dim sm:text-[13px]">{item.label}</div>
+                <div className="mt-1 text-2xl font-semibold tracking-tight tabular-nums">
+                  {item.value}
+                  {item.total && <span className="ml-1 text-sm font-normal text-text-dim">/ {item.total}</span>}
+                </div>
               </div>
             </div>
           ))}
         </div>
       ) : null}
 
-      <div className="grid w-full grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
-        {clusters.map((card) => {
-          const isCurrent = card.id === activeId || card.id === clusterId || card.name === clusterId
-          const tone = statusTone(card)
+      {!!clusters.length && <div className="flex flex-wrap items-center gap-3">
+        <input className="hud-field h-9 w-full sm:max-w-xs" type="search" aria-label={t('fleet.filter')}
+          placeholder={t('fleet.filter')} value={needle} onChange={e => setNeedle(e.target.value)} />
+        <label className="flex items-center gap-2 text-sm text-text-dim">
+          <input className="accent-cyan" type="checkbox" checked={issuesOnly} onChange={e => setIssuesOnly(e.target.checked)} />
+          {t('fleet.issuesOnly')}
+        </label>
+        <span role="status" className="ml-auto text-xs text-text-dim">
+          {t('fleet.progress', { completed: probes.filter(q => !q.isPending).length, total: clusters.length })}
+        </span>
+      </div>}
+      {!fetching && !!clusters.length && !visible.length && <EmptyState>{t('fleet.noMatch')}</EmptyState>}
+      <div className="fleet-grid">
+        {visible.map(({ card, q }) => {
+          const isCurrent = card.id === clusterId || card.name === clusterId
+          const tone = q.isPending || q.isError ? 'neutral' : statusTone(card)
           const nodesLabel =
             card.nodes == null
               ? '—'
@@ -316,145 +318,97 @@ export function FleetPage() {
                 : String(card.nodes)
           const envBusy = envMut.isPending && envMut.variables?.id === card.id
 
+          const environment = card.environment || ''
+          const environments = [...new Set<string>([...ENV_PRESETS, environment].filter(Boolean))]
+
           return (
-            <div
+            <article
               key={card.id || card.name}
-              role="button"
-              tabIndex={0}
-              onClick={() => {
-                if (!switching) openCluster(card.id)
-              }}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' || e.key === ' ') {
-                  e.preventDefault()
-                  if (!switching) openCluster(card.id)
-                }
-              }}
-              className={cn(
-                'app-surface group flex min-w-0 cursor-pointer flex-col gap-3 rounded-md p-4 text-left transition',
-                'hover:border-cyan/40',
-                isCurrent && 'border-cyan/45',
-                !card.reachable && 'opacity-90',
-                switching && 'pointer-events-none opacity-70',
-              )}
+              className={cn('fleet-card', isCurrent && 'is-current', switching && 'opacity-70')}
             >
-              <div className="flex items-start gap-3">
-                <div className="flex h-11 w-11 shrink-0 items-center justify-center">
-                  <ClusterSignal tone={tone} label={signalLabel(tone, t)} />
-                </div>
+              <div className="flex items-center gap-3">
+                <div className="fleet-icon text-cyan"><Boxes /></div>
                 <div className="min-w-0 flex-1">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <h2 className="truncate font-display text-[15px] font-bold tracking-[0.04em]">
-                      {card.name}
-                    </h2>
-                    {isCurrent ? <Badge tone="accent">{t('fleet.current')}</Badge> : null}
-                    {card.environment ? (
-                      <Badge tone={envTone(card.environment)}>{card.environment}</Badge>
-                    ) : null}
-                    <Badge tone={tone}>
-                      {card.reachable
-                        ? tone === 'warn'
-                          ? t('fleet.signalWarn')
-                          : card.status || 'OK'
-                        : t('fleet.unreachable')}
-                    </Badge>
+                  <div className="flex items-center gap-2">
+                    <h2 className="truncate text-base font-semibold" title={card.name}>{card.name}</h2>
+                    {isCurrent && <span className="fleet-current">{t('fleet.current')}</span>}
                   </div>
-                  <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
-                    {card.version ? (
-                      <span className="rounded border border-line/70 bg-mist/20 px-1.5 py-0.5 font-mono text-[0.65rem] text-text-dim">
-                        {card.version}
-                      </span>
-                    ) : null}
-                    <span className="rounded border border-line/70 bg-mist/20 px-1.5 py-0.5 text-[0.65rem] text-text-dim">
-                      {sourceLabel(card.source)}
-                    </span>
+                  <div className="mt-0.5 truncate text-xs text-text-dim">
+                    {[card.version, sourceLabel(card.source)].filter(Boolean).join(' · ')}
                   </div>
                 </div>
+                <span title={card.status} className={cn('fleet-status',
+                  tone === 'danger' ? 'text-danger' : tone === 'warn' ? 'text-warn' : tone === 'neutral' ? 'text-text-dim' : 'text-ok')}>
+                  {q.isPending ? t('fleet.probing') : card.forbidden ? t('capabilities.forbidden') : signalLabel(tone, t)}
+                </span>
               </div>
 
-              <div className="min-w-0 rounded-md border border-line/60 bg-mist/15 px-2.5 py-1.5">
-                <div className="hud-label">
-                  {t('fleet.apiServer')}
-                </div>
-                <div
-                  className="mt-0.5 truncate font-mono text-[0.72rem] text-text"
-                  title={card.server || undefined}
-                >
-                  {shortServer(card.server)}
-                </div>
+              <div className="fleet-meta">
+                <span>{t('fleet.apiServer')}</span>
+                <span title={card.server} className="truncate font-mono text-text">{shortServer(card.server)}</span>
+                <span>{t('fleet.env')}</span>
+                {q.isSuccess && canWrite && card.source !== 'showcase' ? (
+                  <HudSelect
+                    className="fleet-environment"
+                    aria-label={card.name + ' · ' + t('fleet.env')}
+                    value={environment}
+                    onChange={next => {
+                      if (next !== environment) envMut.mutate({ id: card.id, environment: next })
+                    }}
+                    disabled={envMut.isPending || !card.id}
+                    options={[
+                      { value: '', label: t('fleet.noEnv') },
+                      ...environments.map(value => ({ value, label: value })),
+                    ]}
+                    menuMinWidth={150}
+                  />
+                ) : <span className="truncate text-text">{environment || '—'}</span>}
+                {envBusy && <Loader2 className="absolute right-0 bottom-2 h-3 w-3 animate-spin" />}
               </div>
 
-              {canWrite && card.source !== 'showcase' ? (
-                <div
-                  className="flex flex-wrap items-center gap-1.5"
-                  onClick={(e) => e.stopPropagation()}
-                  onKeyDown={(e) => e.stopPropagation()}
-                >
-                  <span className="hud-label mr-0.5">
-                    {t('fleet.env')}
-                  </span>
-                  {ENV_PRESETS.map((env) => {
-                    const active = (card.environment || '').toLowerCase() === env
-                    return (
-                      <button
-                        key={env}
-                        type="button"
-                        disabled={envBusy}
-                        title={active ? t('fleet.envClearHint') : t('fleet.envSetHint', { env })}
-                        onClick={(e) => setEnv(card, env, e)}
-                        className={cn(
-                          'rounded border px-1.5 py-0.5 text-[0.65rem] uppercase tracking-wide transition',
-                          active
-                            ? 'border-cyan/50 bg-cyan/15 text-cyan'
-                            : 'border-line/70 text-text-dim hover:border-cyan/30 hover:text-text',
-                          envBusy && 'opacity-60',
-                        )}
-                      >
-                        {t(`fleet.envPresets.${env}`)}
-                      </button>
-                    )
-                  })}
-                  {envBusy ? <Loader2 className="h-3 w-3 animate-spin text-text-dim" /> : null}
-                </div>
-              ) : null}
-
-              {card.reachable ? (
-                <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
-                  <Metric
-                    label={t('fleet.nodes')}
-                    value={nodesLabel}
-                    warn={(card.not_ready_nodes || 0) > 0}
-                    hint={
-                      (card.not_ready_nodes || 0) > 0
-                        ? `${card.not_ready_nodes} ${t('fleet.notReady')}`
-                        : undefined
-                    }
-                  />
-                  <Metric label={t('fleet.namespaces')} value={card.namespaces ?? '—'} />
-                  <Metric label={t('fleet.pods')} value={card.pods ?? '—'} />
-                  <Metric
-                    label={t('fleet.unhealthy')}
-                    value={card.unhealthy_pods ?? '—'}
-                    warn={(card.unhealthy_pods || 0) > 0}
-                    clickTitle={t('fleet.metricDrillUnhealthy')}
-                    onClick={
-                      (card.unhealthy_pods || 0) > 0
-                        ? (e) => openAiFocus(card, 'unhealthy', e)
-                        : undefined
-                    }
-                  />
-                  <Metric
-                    label={t('fleet.warnings')}
-                    value={card.warning_events ?? '—'}
-                    warn={(card.warning_events || 0) > 0}
-                    clickTitle={t('fleet.metricDrillWarnings')}
-                    onClick={
-                      (card.warning_events || 0) > 0
-                        ? (e) => openAiFocus(card, 'warnings', e)
-                        : undefined
-                    }
-                  />
-                </div>
+              {q.isPending ? <div className="flex min-h-20 items-center justify-center gap-2 text-sm text-text-dim">
+                <Loader2 size={15} className="animate-spin" />{t('fleet.probing')}
+              </div> : card.reachable ? (
+                <>
+                  <div className="fleet-capacity">
+                    <Metric
+                      label={t('fleet.nodes')}
+                      value={nodesLabel}
+                      warn={(card.not_ready_nodes || 0) > 0}
+                      hint={
+                        (card.not_ready_nodes || 0) > 0
+                          ? `${card.not_ready_nodes} ${t('fleet.notReady')}`
+                          : undefined
+                      }
+                    />
+                    <Metric label={t('fleet.namespaces')} value={card.namespaces ?? '—'} />
+                    <Metric label={t('fleet.pods')} value={card.pods_truncated ? '≥ ' + card.pods : card.pods ?? '—'} />
+                  </div>
+                  <div className="fleet-issues">
+                    <Metric
+                      label={t('fleet.unhealthy')}
+                      value={card.pods_truncated ? '≥ ' + card.unhealthy_pods : card.unhealthy_pods ?? '—'}
+                      warn={(card.unhealthy_pods || 0) > 0}
+                      clickTitle={t('fleet.metricDrillUnhealthy')}
+                      onClick={
+                        (card.unhealthy_pods || 0) > 0
+                          ? (e) => openAiFocus(card, 'unhealthy', e)
+                          : undefined
+                      }
+                    />
+                    <Metric
+                      label={t('fleet.warnings')}
+                      value={card.events_truncated ? '≥ ' + card.warning_events : card.warning_events ?? '—'}
+                      warn={(card.warning_events || 0) > 0}
+                      clickTitle={t('fleet.metricDrillWarnings')}
+                      onClick={
+                        (card.warning_events || 0) > 0
+                          ? (e) => openAiFocus(card, 'warnings', e)
+                          : undefined
+                      }
+                    />
+                  </div>
+                </>
               ) : (
                 <div className="flex items-start gap-2 rounded-lg border border-danger/25 bg-danger/5 px-3 py-2 text-xs text-text-dim">
                   <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-danger" />
@@ -462,25 +416,37 @@ export function FleetPage() {
                 </div>
               )}
 
-              <div
-                className="mt-auto flex items-center justify-between gap-2 border-t border-line/70 pt-3"
-                onClick={(e) => e.stopPropagation()}
-              >
+              {(card.partial || card.pods_truncated || card.events_truncated) &&
+                <p className="text-xs text-warn">{t('fleet.partial')}</p>}
+              <div className="flex items-center justify-between gap-2 text-xs text-text-dim">
+                <span>{card.collected_at && t('fleet.collected', { time: new Date(card.collected_at).toLocaleTimeString() })}</span>
+                <button type="button" className="fleet-refresh flex cursor-pointer items-center gap-1 hover:text-cyan"
+                  aria-label={t('common.refresh') + ' · ' + card.name} disabled={q.isFetching} onClick={() => void q.refetch()}>
+                  <RefreshCw size={12} className={q.isFetching ? 'animate-spin' : ''} />
+                  {t(q.isError || card.error ? 'resourceList.retry' : 'common.refresh')}
+                </button>
+              </div>
+              <div className="fleet-actions">
                 <button
                   type="button"
-                  disabled={switching}
-                  onClick={(e) => openAiInspect(card, e)}
-                  className="inline-flex items-center gap-1 rounded border border-cyan/35 bg-cyan/10 px-2.5 py-1 text-[0.7rem] font-semibold text-cyan hover:bg-cyan/15"
+                  disabled={switching || !card.reachable}
+                  onClick={e => openAiInspect(card, e)}
                 >
-                  <Bot className="h-3.5 w-3.5" />
+                  <Sparkles size={15} />
                   {t('fleet.aiInspect')}
                 </button>
-                <span className="inline-flex items-center gap-1 text-[0.7rem] text-cyan opacity-70 transition group-hover:opacity-100">
-                  <Siren className="h-3 w-3" />
+                <button
+                  type="button"
+                  className="fleet-open"
+                  disabled={switching}
+                  aria-label={t('fleet.openOverview') + ' · ' + card.name}
+                  onClick={() => openCluster(card.id)}
+                >
                   {t('fleet.openOverview')}
-                </span>
+                  <ArrowRight size={15} />
+                </button>
               </div>
-            </div>
+            </article>
           )
         })}
       </div>

@@ -5,13 +5,8 @@ import (
 	"runtime"
 
 	"github.com/gin-gonic/gin"
-)
 
-// These variables will be set at compile time via ldflags
-var (
-	Version   = "dev"
-	BuildTime = "unknown"
-	GitCommit = "unknown"
+	"github.com/ciliverse/cilikube"
 )
 
 // VersionInfo version information structure
@@ -26,14 +21,10 @@ type VersionInfo struct {
 
 // GetVersion retrieves version information
 func GetVersion(c *gin.Context) {
-	v := Version
-	if v == "" || v == "dev" {
-		v = readVersion()
-	}
 	versionInfo := VersionInfo{
-		Version:   v,
-		BuildTime: BuildTime,
-		GitCommit: GitCommit,
+		Version:   cilikube.Version(),
+		BuildTime: cilikube.BuildTime,
+		GitCommit: cilikube.GitCommit,
 		GoVersion: runtime.Version(),
 		Platform:  runtime.GOOS,
 		Arch:      runtime.GOARCH,

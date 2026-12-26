@@ -27,7 +27,7 @@ type Props = {
   yFormatter?: (v: number) => string
 }
 
-function parseMatrix(result: any): Array<{ t: string; v: number; ts: number }> {
+function parseMatrix(result: any): Array<{ t: string; v: number | null; ts: number }> {
   const series = result?.data?.result || result?.result || []
   const first = Array.isArray(series) ? series[0] : null
   const values: Array<[number | string, string]> = first?.values || []
@@ -35,7 +35,8 @@ function parseMatrix(result: any): Array<{ t: string; v: number; ts: number }> {
     const n = typeof ts === 'number' ? ts : Number(ts)
     const d = new Date(n * 1000)
     const label = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
-    return { ts: n, t: label, v: parseFloat(val) || 0 }
+    const value = Number.parseFloat(val)
+    return { ts: n, t: label, v: Number.isFinite(value) ? value : null }
   })
 }
 
@@ -54,21 +55,22 @@ export function PromTimeChart({
   const dim = theme.colors.textDim
   const axis = theme.colors.primaryDim
   const statusQ = useQuery({
-    queryKey: ['prometheus-status'],
-    queryFn: getPrometheusStatus,
+    queryKey: ['prometheus-status', clusterId],
+    queryFn: () => getPrometheusStatus(clusterId),
+    enabled: Boolean(clusterId),
     refetchInterval: 60_000,
   })
 
-  const enabled = Boolean(statusQ.data?.enabled && statusQ.data?.healthy && query)
+  const enabled = Boolean(clusterId && !statusQ.error && statusQ.data?.enabled && statusQ.data?.healthy && query)
 
   const rangeQ = useQuery({
-    queryKey: ['prom-range', clusterId, query, hours, step],
+    queryKey: ['prom-range', clusterId, statusQ.data?.url, query, hours, step],
     enabled,
     refetchInterval: 30_000,
     queryFn: async () => {
       const end = new Date()
       const start = new Date(end.getTime() - hours * 3600_000)
-      return prometheusQueryRange({ query, start, end, step })
+      return prometheusQueryRange({ clusterId, query, start, end, step })
     },
   })
 
@@ -76,6 +78,9 @@ export function PromTimeChart({
 
   if (statusQ.isLoading) {
     return <EmptyState>Checking Prometheus…</EmptyState>
+  }
+  if (statusQ.error || rangeQ.error) {
+    return <EmptyState>{(statusQ.error || rangeQ.error)?.message}</EmptyState>
   }
   if (!statusQ.data?.enabled) {
     return <EmptyState>{t('monitoring.promNotConfigured')}</EmptyState>
@@ -86,7 +91,7 @@ export function PromTimeChart({
   if (rangeQ.isLoading) {
     return <EmptyState>Loading time series…</EmptyState>
   }
-  if (!data.length) {
+  if (!data.some(sample => sample.v !== null)) {
     return <EmptyState>No series returned for this query.</EmptyState>
   }
 

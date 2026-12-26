@@ -1,3 +1,6 @@
+import { AxiosError } from 'axios'
+import { collectFavorites, type Favorite } from '@/lib/resourceView'
+import { deleteRequest, type DeleteTarget } from '@/lib/resourceDelete'
 import { apiDelete, apiGet, apiPost, apiPut, getClusterId, getToken } from '@/lib/api'
 
 export async function listNamespacedResource(namespace: string, resource: string) {
@@ -22,12 +25,9 @@ export async function getClusterScopedResource(resource: string, name: string) {
   return apiGet<any>(`/api/v1/${resource}/${name}`)
 }
 
-export async function deleteNamespacedResource(namespace: string, resource: string, name: string) {
-  return apiDelete<null>(`/api/v1/namespaces/${namespace}/${resource}/${name}`)
-}
-
-export async function deleteClusterScopedResource(resource: string, name: string) {
-  return apiDelete<null>(`/api/v1/${resource}/${name}`)
+export async function deleteIfCurrent(target: DeleteTarget) {
+  const { path, params } = deleteRequest(target)
+  return apiDelete<null>(path, params)
 }
 
 export async function updateNamespacedResource(
@@ -35,12 +35,13 @@ export async function updateNamespacedResource(
   resource: string,
   name: string,
   body: unknown,
+  clusterId?: string,
 ) {
-  return apiPut<any>(`/api/v1/namespaces/${namespace}/${resource}/${name}`, body)
+  return apiPut<any>(`/api/v1/namespaces/${namespace}/${resource}/${name}`, body, { clusterId })
 }
 
-export async function updateClusterScopedResource(resource: string, name: string, body: unknown) {
-  return apiPut<any>(`/api/v1/${resource}/${name}`, body)
+export async function updateClusterScopedResource(resource: string, name: string, body: unknown, clusterId?: string) {
+  return apiPut<any>(`/api/v1/${resource}/${name}`, body, { clusterId })
 }
 
 export async function createNamespacedResource(
@@ -109,4 +110,60 @@ export function buildPodWsUrl(
   if (token) qs.set('token', token)
   if (clusterId) qs.set('clusterId', clusterId)
   return `${protocol}//${window.location.host}/api/v1/namespaces/${encodeURIComponent(namespace)}/pods/${encodeURIComponent(podName)}/${kind}?${qs.toString()}`
+}
+
+export type PodBudget = Record<'cpuRequest' | 'cpuLimit' | 'memoryRequest' | 'memoryLimit', number>
+export type ResourcePage = {
+  items: any[]
+  metadata?: { continue?: string; remainingItemCount?: number; resourceVersion?: string }
+  budgets?: Record<string, PodBudget>
+}
+
+export type PageRequest = {
+  clusterId: string
+  namespace: string
+  resource: string
+  name: string
+  labels: string
+  limit: number
+  cursor?: string
+  namesOnly?: boolean
+  favorites?: Favorite[]
+}
+
+export async function listResourcePage(request: PageRequest, signal: AbortSignal): Promise<ResourcePage> {
+  const { clusterId, resource, namespace, name, labels, limit, namesOnly, favorites } = request
+  const scope = namespace ? '/namespaces/' + encodeURIComponent(namespace) : ''
+  const seen = new Set<string>()
+  const deadline = Date.now() + 30_000
+  const path = `/api/v1${scope}/${resource}`
+  const filters = { clusterId, labelSelector: labels || undefined, nameContains: name || undefined }
+  const checkDeadline = () => {
+    signal.throwIfAborted()
+    if (Date.now() >= deadline) throw new AxiosError('Resource search timed out', 'ETIMEDOUT')
+  }
+  if (favorites) {
+    const matchUID = favorites.map(item => item.uid).join(',')
+    return collectFavorites(favorites, cursor => {
+      checkDeadline()
+      return apiGet<ResourcePage>(path, {
+        ...filters, limit: 200, view: 'page', matchUID, continue: cursor || undefined,
+      }, signal)
+    })
+  }
+  let cursor = request.cursor || ''
+  // Restricted grants and name matching can leave entire upstream pages empty.
+  // Only the server may advance the Kubernetes continuation token.
+  while (!seen.has(cursor)) {
+    checkDeadline()
+    seen.add(cursor)
+    const page = await apiGet<ResourcePage>(path, {
+      ...filters, limit, view: namesOnly ? 'names' : 'page', continue: cursor || undefined,
+    }, signal)
+    const next = page.metadata?.continue
+    if (next && seen.has(next)) break
+    if (page.items?.length || !next) return { ...page, items: page.items || [] }
+    cursor = next
+  }
+  throw new Error('Kubernetes returned a repeated pagination token')
 }

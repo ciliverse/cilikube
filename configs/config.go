@@ -1,10 +1,12 @@
 package configs
 
 import (
+	"errors"
 	"fmt"
 	"log"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -12,21 +14,55 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
+// OpenCost endpoints are configured by operators, never accepted from a query.
+// One endpoint must represent a single cluster.
+type OpenCostConfig struct {
+	AllocationURLs    map[string]string            `yaml:"allocation_urls,omitempty" json:"-"`
+	NamespaceProjects map[string]map[string]string `yaml:"namespace_projects,omitempty" json:"-"`
+}
+
+// LokiSource is bound to one cluster ID. Credentials are supplied separately
+// through CILIKUBE_LOKI_TOKENS and never serialized into the configuration.
+type LokiSource struct {
+	URL            string `yaml:"url"`
+	Tenant         string `yaml:"tenant,omitempty"`
+	ClusterLabel   string `yaml:"cluster_label,omitempty"`
+	ClusterValue   string `yaml:"cluster_value,omitempty"`
+	NamespaceLabel string `yaml:"namespace_label,omitempty"`
+	PodLabel       string `yaml:"pod_label,omitempty"`
+	PodUIDLabel    string `yaml:"pod_uid_label,omitempty"`
+	ContainerLabel string `yaml:"container_label,omitempty"`
+	AppLabel       string `yaml:"app_label,omitempty"`
+	TraceURL       string `yaml:"trace_url,omitempty"`
+}
+
+// AddonRange binds one exact kube-system image to the Kubernetes minors
+// verified by the operator. Empty or malformed ranges never imply support.
+type AddonRange struct {
+	Min string `yaml:"min"`
+	Max string `yaml:"max"`
+}
+
 type Config struct {
-	Server      ServerConfig      `yaml:"server" json:"server"`
-	Kubernetes  KubernetesConfig  `yaml:"kubernetes" json:"kubernetes"`
-	Installer   InstallerConfig   `yaml:"installer" json:"installer"`
-	Database    DatabaseConfig    `yaml:"database" json:"database"`
-	Storage     StorageConfig     `yaml:"storage" json:"storage"`
-	JWT         JWTConfig         `yaml:"jwt" json:"jwt"`
-	OAuth       OAuthConfig       `yaml:"oauth" json:"oauth"`
-	Security    SecurityConfig    `yaml:"security" json:"security"`
-	Preferences PreferencesConfig `yaml:"preferences" json:"preferences"`
-	Prometheus  PrometheusConfig  `yaml:"prometheus" json:"prometheus"`
-	AI          AIConfig          `yaml:"ai" json:"ai"`
-	LDAP        LDAPConfig        `yaml:"ldap" json:"ldap"`
-	WebAuthn    WebAuthnConfig    `yaml:"webauthn" json:"webauthn"`
-	Clusters    []ClusterInfo     `yaml:"clusters" json:"clusters"`
+	HighAvailability bool                  `yaml:"high_availability,omitempty" json:"high_availability"`
+	Loki             map[string]LokiSource `yaml:"loki,omitempty" json:"-"`
+	AddonRanges      map[string]AddonRange `yaml:"addon_ranges,omitempty" json:"-"`
+	OpenCost         OpenCostConfig        `yaml:"opencost,omitempty" json:"-"`
+	Server           ServerConfig          `yaml:"server" json:"server"`
+	Kubernetes       KubernetesConfig      `yaml:"kubernetes" json:"kubernetes"`
+	Installer        InstallerConfig       `yaml:"installer" json:"installer"`
+	Database         DatabaseConfig        `yaml:"database" json:"database"`
+	Storage          StorageConfig         `yaml:"storage" json:"storage"`
+	JWT              JWTConfig             `yaml:"jwt" json:"jwt"`
+	OIDC             OIDCConfig            `yaml:"oidc,omitempty" json:"oidc"`
+	OAuth            OAuthConfig           `yaml:"oauth" json:"oauth"`
+	Security         SecurityConfig        `yaml:"security" json:"security"`
+	Preferences      PreferencesConfig     `yaml:"preferences" json:"preferences"`
+	Prometheus       PrometheusConfig      `yaml:"prometheus" json:"prometheus"`
+	AI               AIConfig              `yaml:"ai" json:"ai"`
+	LDAP             LDAPConfig            `yaml:"ldap" json:"ldap"`
+	WebAuthn         WebAuthnConfig        `yaml:"webauthn" json:"webauthn"`
+	Clusters         []ClusterInfo         `yaml:"clusters" json:"clusters"`
 }
 
 // AIConfig configures the cluster chat assistant (OpenAI-compatible or mock).
@@ -60,9 +96,10 @@ type WebAuthnConfig struct {
 
 // PrometheusConfig configures the external Prometheus query integration.
 type PrometheusConfig struct {
-	Enabled bool          `yaml:"enabled" json:"enabled"`
-	URL     string        `yaml:"url" json:"url"`
-	Timeout time.Duration `yaml:"timeout" json:"timeout"`
+	ClusterURLs map[string]string `yaml:"cluster_urls,omitempty" json:"cluster_urls"`
+	Enabled     bool              `yaml:"enabled" json:"enabled"`
+	URL         string            `yaml:"url" json:"url"`
+	Timeout     time.Duration     `yaml:"timeout" json:"timeout"`
 }
 
 type ServerConfig struct {
@@ -88,14 +125,16 @@ type InstallerConfig struct {
 }
 
 type DatabaseConfig struct {
-	Enabled  bool   `yaml:"enabled" json:"enabled"`
-	Type     string `yaml:"type" json:"type"` // "sqlite" | "postgresql"
-	Host     string `yaml:"host" json:"host"`
-	Port     int    `yaml:"port" json:"port"`
-	Username string `yaml:"username" json:"username"` // Ensure this is username
-	Password string `yaml:"password" json:"password"`
-	Database string `yaml:"database" json:"database"` // Ensure this is database
-	Charset  string `yaml:"charset" json:"charset"`
+	SSLMode     string `yaml:"sslmode,omitempty" json:"sslmode"`
+	SSLRootCert string `yaml:"sslrootcert,omitempty" json:"sslrootcert"`
+	Enabled     bool   `yaml:"enabled" json:"enabled"`
+	Type        string `yaml:"type" json:"type"` // "sqlite" | "postgresql"
+	Host        string `yaml:"host" json:"host"`
+	Port        int    `yaml:"port" json:"port"`
+	Username    string `yaml:"username" json:"username"` // Ensure this is username
+	Password    string `yaml:"password" json:"password"`
+	Database    string `yaml:"database" json:"database"` // Ensure this is database
+	Charset     string `yaml:"charset" json:"charset"`
 }
 
 type StorageConfig struct {
@@ -141,6 +180,8 @@ type PasswordConfig struct {
 }
 
 type AuditSettingsConfig struct {
+	// File-only opt-in. A legacy retention_days value alone never enables pruning.
+	AutoPrune        bool `yaml:"auto_prune,omitempty" json:"auto_prune"`
 	LogLoginAttempts bool `yaml:"log_login_attempts" json:"log_login_attempts"`
 	LogAPICalls      bool `yaml:"log_api_calls" json:"log_api_calls"`
 	LogAdminActions  bool `yaml:"log_admin_actions" json:"log_admin_actions"`
@@ -165,6 +206,12 @@ type NotificationPreferencesConfig struct {
 	EmailNotifications   bool     `yaml:"email_notifications" json:"email_notifications"`
 	BrowserNotifications bool     `yaml:"browser_notifications" json:"browser_notifications"`
 	NotificationTypes    []string `yaml:"notification_types" json:"notification_types"`
+	EmailTo              string   `yaml:"email_to" json:"email_to"`
+	SMTPHost             string   `yaml:"smtp_host" json:"smtp_host"`
+	SMTPPort             int      `yaml:"smtp_port" json:"smtp_port"`
+	SMTPUsername         string   `yaml:"smtp_username" json:"smtp_username"`
+	SMTPPassword         string   `yaml:"smtp_password" json:"-"`
+	SMTPFrom             string   `yaml:"smtp_from" json:"smtp_from"`
 }
 
 type FeatureFlagsConfig struct {
@@ -235,8 +282,6 @@ func Load(path string) (*Config, error) {
 	if path == "" {
 		return nil, fmt.Errorf("configuration file path cannot be empty")
 	}
-	configFilePath = path // Store for saving later
-
 	ext := filepath.Ext(path)
 	var cfg *Config
 	var err error
@@ -258,13 +303,22 @@ func Load(path string) (*Config, error) {
 		return nil, err
 	}
 
+	if cfg.Security.Audit.AutoPrune && !ValidAuditRetention(cfg.Security.Audit.RetentionDays) {
+		return nil, fmt.Errorf("audit auto_prune requires explicit retention_days between 1 and 3650")
+	}
+	previous := GlobalConfig
 	GlobalConfig = cfg
 	setDefaults()
 	ApplyDesktopOverrides(cfg)
-	if err := ValidateSecrets(); err != nil {
+	if err := cfg.ValidateDeployment(); err != nil {
+		GlobalConfig = previous
 		return nil, err
 	}
-
+	if err := ValidateSecrets(); err != nil {
+		GlobalConfig = previous
+		return nil, err
+	}
+	configFilePath = path
 	return cfg, nil
 }
 
@@ -313,10 +367,106 @@ func loadYAMLConfig(path string) (*Config, error) {
 	return cfg, nil
 }
 
+// Give readers an immutable snapshot while settings are persisted.
+var settingsMu sync.RWMutex
+
+func ValidAuditRetention(days int) bool { return days >= 1 && days <= 3650 }
+
+func (c *Config) SecuritySnapshot() SecurityConfig {
+	settingsMu.RLock()
+	defer settingsMu.RUnlock()
+	if c == nil {
+		return SecurityConfig{}
+	}
+	return c.Security
+}
+
+var ErrSecurityChanged = errors.New("security settings changed, refresh before saving")
+
+// API edits cannot activate pruning or change a live deletion policy. Match
+// the original snapshot so concurrent partial updates cannot erase each other.
+func (c *Config) SaveSecurity(expected, next SecurityConfig) error {
+	settingsMu.Lock()
+	defer settingsMu.Unlock()
+	if c == nil || c != GlobalConfig {
+		return fmt.Errorf("configuration is not active")
+	}
+	previous := c.Security
+	if previous != expected {
+		return ErrSecurityChanged
+	}
+	if next.Audit.AutoPrune != previous.Audit.AutoPrune || !ValidAuditRetention(next.Audit.RetentionDays) ||
+		previous.Audit.AutoPrune && next.Audit.RetentionDays != previous.Audit.RetentionDays {
+		return fmt.Errorf("invalid or managed retention policy")
+	}
+	c.Security = next
+	if err := saveGlobalConfig(); err != nil {
+		c.Security = previous
+		return err
+	}
+	return nil
+}
+
+func (c *Config) PreferencesSnapshot() PreferencesConfig {
+	settingsMu.RLock()
+	defer settingsMu.RUnlock()
+	if c == nil {
+		return PreferencesConfig{}
+	}
+	return c.Preferences
+}
+
+func (c *Config) SavePreferences(next PreferencesConfig) error {
+	settingsMu.Lock()
+	defer settingsMu.Unlock()
+	if c == nil || c != GlobalConfig {
+		return fmt.Errorf("configuration is not active")
+	}
+	previous := c.Preferences
+	c.Preferences = next
+	if err := saveGlobalConfig(); err != nil {
+		c.Preferences = previous
+		return err
+	}
+	return nil
+}
+
+func (c *Config) PrometheusSnapshot() PrometheusConfig {
+	settingsMu.RLock()
+	defer settingsMu.RUnlock()
+	if c == nil {
+		return PrometheusConfig{}
+	}
+	return c.Prometheus
+}
+
+func (c *Config) SavePrometheusSettings(next PrometheusConfig) error {
+	settingsMu.Lock()
+	defer settingsMu.Unlock()
+	if c == nil || c != GlobalConfig {
+		return fmt.Errorf("configuration is not active")
+	}
+	previous := c.Prometheus
+	c.Prometheus = next
+	if err := saveGlobalConfig(); err != nil {
+		c.Prometheus = previous
+		return err
+	}
+	return nil
+}
+
 // SaveGlobalConfig saves the current GlobalConfig to its original loading path
 func SaveGlobalConfig() error {
+	settingsMu.Lock()
+	defer settingsMu.Unlock()
+	return saveGlobalConfig()
+}
+func saveGlobalConfig() error {
 	if GlobalConfig == nil {
 		return fmt.Errorf("global configuration not yet loaded, cannot save")
+	}
+	if GlobalConfig.HighAvailability {
+		return errors.New("HA configuration is managed by deployment")
 	}
 	if configFilePath == "" {
 		return fmt.Errorf("configuration file path unknown, cannot save")
@@ -472,12 +622,7 @@ func (c *Config) GetDSN() string {
 	case "sqlite":
 		return c.Database.Database // For SQLite, database field contains the file path
 	case "postgresql", "postgres":
-		return fmt.Sprintf("host=%s port=%d user=%s password=%s dbname=%s sslmode=disable",
-			c.Database.Host,
-			c.Database.Port,
-			c.Database.Username,
-			c.Database.Password,
-			c.Database.Database)
+		return c.Database.postgresDSN()
 	default:
 		return ""
 	}
@@ -592,12 +737,7 @@ func (c *Config) GetStorageDSN() string {
 	case "sqlite":
 		return dbConfig.Database // For SQLite, database field contains the file path
 	case "postgresql", "postgres":
-		return fmt.Sprintf("host=%s port=%d user=%s password=%s dbname=%s sslmode=disable",
-			dbConfig.Host,
-			dbConfig.Port,
-			dbConfig.Username,
-			dbConfig.Password,
-			dbConfig.Database)
+		return dbConfig.postgresDSN()
 	default:
 		return ""
 	}
@@ -694,9 +834,6 @@ func setSecurityDefaults() {
 
 	if GlobalConfig.Prometheus.Timeout == 0 {
 		GlobalConfig.Prometheus.Timeout = 15 * time.Second
-	}
-	if GlobalConfig.Prometheus.URL == "" {
-		GlobalConfig.Prometheus.URL = "http://prometheus:9090"
 	}
 
 	if GlobalConfig.AI.Provider == "" {

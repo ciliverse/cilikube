@@ -11,11 +11,20 @@ import (
 func (s *MemoryStore) SaveWebAuthnCredential(c *WebAuthnCredential) error {
 	s.mutex.Lock()
 	defer s.mutex.Unlock()
+	for _, list := range s.webauthnCreds {
+		for _, existing := range list {
+			if bytes.Equal(existing.CredentialID, c.CredentialID) {
+				return errors.New("passkey already registered")
+			}
+		}
+	}
 	if c.CreatedAt.IsZero() {
 		c.CreatedAt = time.Now()
 	}
-	c.ID = uint(len(s.webauthnCreds[c.UserID]) + 1)
+	s.nextPasskeyID++
+	c.ID = s.nextPasskeyID
 	copied := *c
+	copied.CredentialID = bytes.Clone(c.CredentialID)
 	s.webauthnCreds[c.UserID] = append(s.webauthnCreds[c.UserID], &copied)
 	return nil
 }
@@ -26,7 +35,9 @@ func (s *MemoryStore) ListWebAuthnCredentials(userID uint) ([]WebAuthnCredential
 	src := s.webauthnCreds[userID]
 	out := make([]WebAuthnCredential, 0, len(src))
 	for _, c := range src {
-		out = append(out, *c)
+		copied := *c
+		copied.CredentialID = bytes.Clone(c.CredentialID)
+		out = append(out, copied)
 	}
 	return out, nil
 }
@@ -38,6 +49,7 @@ func (s *MemoryStore) FindWebAuthnByCredentialID(credentialID []byte) (*WebAuthn
 		for _, c := range list {
 			if bytes.Equal(c.CredentialID, credentialID) {
 				copied := *c
+				copied.CredentialID = bytes.Clone(c.CredentialID)
 				return &copied, nil
 			}
 		}
@@ -61,6 +73,7 @@ func (s *MemoryStore) DeleteWebAuthnCredential(userID uint, credentialID []byte)
 	if !found {
 		return errors.New("passkey not found")
 	}
+	clear(list[len(next):])
 	s.webauthnCreds[userID] = next
 	return nil
 }

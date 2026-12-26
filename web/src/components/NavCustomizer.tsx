@@ -1,7 +1,11 @@
+import { useEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
+import { DEFAULT_TOPBAR, type TopbarPrefs, type Destination } from '@/nav/topbar'
+import { TopbarEditor } from './TopbarEditor'
 import { useTranslation } from 'react-i18next'
-import { ChevronDown, ChevronUp, Eye, EyeOff, RotateCcw } from 'lucide-react'
-import { Button, Modal } from './ui'
-import { orderNavGroups, resetNavPrefs, setNavPrefs, type NavPrefs } from '@/nav/prefs'
+import { ChevronDown, ChevronUp, Eye, EyeOff, PanelLeft, PanelTop, RotateCcw, X } from 'lucide-react'
+import { Button } from './ui'
+import { EMPTY_NAV_PREFS, orderNavGroups, setNavPrefs, type NavPrefs } from '@/nav/prefs'
 import type { NavGroup } from '@/nav/definitions'
 import { cn } from '@/lib/utils'
 
@@ -83,151 +87,185 @@ function VisibilityButton({
   )
 }
 
-/**
- * Personal sidebar layout editor. It can only reorder and hide menus the user
- * is already allowed to see — it never grants access.
- */
-export function NavCustomizer({
-  open,
-  onClose,
-  authorized,
-  prefs,
-}: {
-  open: boolean
+export type NavPanel = 'topbar' | 'sidebar'
+
+export function NavCustomizer({ initialPanel, onClose, authorized, prefs, bar, items, onPreview, onSave }: {
+  initialPanel: NavPanel
   onClose: () => void
   authorized: NavGroup[]
   prefs: NavPrefs
+  bar: TopbarPrefs
+  items: Map<string, Destination>
+  onPreview: (next: TopbarPrefs) => void
+  onSave: () => void
+}) {
+  const { t } = useTranslation()
+  const dialog = useRef<HTMLDialogElement>(null)
+  const [panel, setPanel] = useState(initialPanel)
+  const [sidebar, setSidebar] = useState<NavPrefs | null>(null)
+  const top = panel === 'topbar'
+
+  useEffect(() => {
+    const el = dialog.current!
+    el.showModal()
+    return () => el.close()
+  }, [])
+
+  return createPortal(
+    <dialog className="layout-dialog" data-height={bar.height} ref={dialog} aria-labelledby="layout-title" onCancel={onClose}
+      onClick={e => { if (e.target === e.currentTarget) onClose() }}>
+      <div className="layout-body">
+        <header>
+          <h2 id="layout-title">{t('navCustomizer.title')}</h2>
+          <button type="button" className="shell-icon" aria-label={t('common.close')} onClick={onClose}><X /></button>
+        </header>
+        <div className="layout-tabs">
+          <button type="button" aria-pressed={top} onClick={() => setPanel('topbar')}>
+            <PanelTop size={16} />{t('topbar.title')}
+          </button>
+          <button type="button" aria-pressed={!top} onClick={() => setPanel('sidebar')}>
+            <PanelLeft size={16} />{t('nav.sidebar')}
+          </button>
+          <span>{t(top ? 'topbar.preview' : 'navCustomizer.subtitle')}</span>
+        </div>
+        <div key={panel} className="layout-scroll">
+          {top ? (
+            <TopbarEditor prefs={bar} items={items} update={patch => onPreview({ ...bar, ...patch })} />
+          ) : (
+            <SidebarEditor authorized={authorized} prefs={sidebar ?? prefs}
+              update={patch => setSidebar(prev => ({ ...(prev ?? prefs), ...patch }))} />
+          )}
+        </div>
+        <footer>
+          <button type="button" className="layout-reset" onClick={() => {
+            if (top) onPreview(DEFAULT_TOPBAR)
+            else setSidebar(EMPTY_NAV_PREFS)
+          }}>
+            <RotateCcw size={14} />{t('navCustomizer.reset')}
+          </button>
+          <Button type="button" variant="outline" onClick={onClose}>{t('common.cancel')}</Button>
+          <Button type="button" onClick={() => {
+            if (sidebar) setNavPrefs(sidebar)
+            onSave()
+          }}>{t('common.save')}</Button>
+        </footer>
+      </div>
+    </dialog>,
+    document.body,
+  )
+}
+
+function SidebarEditor({ authorized, prefs, update }: {
+  authorized: NavGroup[]
+  prefs: NavPrefs
+  update: (patch: Partial<NavPrefs>) => void
 }) {
   const { t } = useTranslation()
   const groups = orderNavGroups(authorized, prefs)
   const groupIds = groups.map((group) => group.titleKey)
 
   const moveGroup = (titleKey: string, delta: number) => {
-    setNavPrefs({ groupOrder: moveWithin(groupIds, titleKey, delta) })
+    update({ groupOrder: moveWithin(groupIds, titleKey, delta) })
   }
 
   const moveItem = (group: NavGroup, to: string, delta: number) => {
     const ids = group.items.map((item) => item.to)
-    setNavPrefs({
+    update({
       itemOrder: { ...prefs.itemOrder, [group.titleKey]: moveWithin(ids, to, delta) },
     })
   }
 
   const onlyThisGroup = (titleKey: string) => {
-    setNavPrefs({ hiddenGroups: groupIds.filter((id) => id !== titleKey) })
+    update({ hiddenGroups: groupIds.filter((id) => id !== titleKey) })
   }
 
-  const showAll = () => setNavPrefs({ hiddenGroups: [], hiddenItems: [] })
+  const showAll = () => update({ hiddenGroups: [], hiddenItems: [] })
 
   const hiddenCount = prefs.hiddenGroups.length + prefs.hiddenItems.length
 
   return (
-    <Modal
-      open={open}
-      title={t('navCustomizer.title')}
-      subtitle={t('navCustomizer.subtitle')}
-      onClose={onClose}
-    >
-      <div className="flex min-h-0 flex-1 flex-col">
-        <div className="min-h-0 flex-1 space-y-3 overflow-y-auto px-4 py-4 sm:px-5">
-          {groups.map((group, groupIndex) => {
-            const groupHidden = prefs.hiddenGroups.includes(group.titleKey)
-            return (
-              <div
-                key={group.titleKey}
-                className={cn(
-                  'rounded border border-line bg-panel/40',
-                  groupHidden && 'opacity-55',
-                )}
-              >
-                <div className="flex items-center gap-2 border-b border-line px-3 py-2">
-                  <group.icon className="h-4 w-4 shrink-0 text-cyan" />
-                  <span className="min-w-0 flex-1 truncate text-[13px] font-semibold text-text">
-                    {t(group.titleKey)}
-                  </span>
-                  <button
-                    type="button"
-                    className="shrink-0 rounded border border-line px-2 py-1 text-[11px] text-text-dim transition hover:border-cyan hover:text-cyan"
-                    onClick={() => onlyThisGroup(group.titleKey)}
-                  >
-                    {t('navCustomizer.onlyThis')}
-                  </button>
-                  <ReorderButtons
-                    canUp={groupIndex > 0}
-                    canDown={groupIndex < groups.length - 1}
-                    onUp={() => moveGroup(group.titleKey, -1)}
-                    onDown={() => moveGroup(group.titleKey, 1)}
-                    upLabel={t('navCustomizer.moveUp')}
-                    downLabel={t('navCustomizer.moveDown')}
-                  />
-                  <VisibilityButton
-                    hidden={groupHidden}
-                    label={groupHidden ? t('navCustomizer.show') : t('navCustomizer.hide')}
-                    onClick={() =>
-                      setNavPrefs({ hiddenGroups: toggleIn(prefs.hiddenGroups, group.titleKey) })
-                    }
-                  />
-                </div>
-
-                <div className="divide-y divide-line/60">
-                  {group.items.map((item, itemIndex) => {
-                    const itemHidden = prefs.hiddenItems.includes(item.to)
-                    return (
-                      <div
-                        key={item.to}
-                        className={cn(
-                          'flex items-center gap-2 px-3 py-1.5',
-                          itemHidden && 'opacity-55',
-                        )}
-                      >
-                        <item.icon className="h-3.5 w-3.5 shrink-0 text-text-dim" />
-                        <span className="min-w-0 flex-1 truncate text-[12px] text-text">
-                          {t(item.labelKey)}
-                        </span>
-                        <ReorderButtons
-                          canUp={itemIndex > 0}
-                          canDown={itemIndex < group.items.length - 1}
-                          onUp={() => moveItem(group, item.to, -1)}
-                          onDown={() => moveItem(group, item.to, 1)}
-                          upLabel={t('navCustomizer.moveUp')}
-                          downLabel={t('navCustomizer.moveDown')}
-                        />
-                        <VisibilityButton
-                          hidden={itemHidden}
-                          label={itemHidden ? t('navCustomizer.show') : t('navCustomizer.hide')}
-                          onClick={() =>
-                            setNavPrefs({ hiddenItems: toggleIn(prefs.hiddenItems, item.to) })
-                          }
-                        />
-                      </div>
-                    )
-                  })}
-                </div>
-              </div>
-            )
-          })}
-        </div>
-
-        <div className="flex flex-col gap-2 border-t border-line px-4 py-3 sm:flex-row sm:items-center sm:justify-between sm:px-5">
-          <span className="text-[11px] text-text-dim">
-            {hiddenCount > 0
-              ? t('navCustomizer.hiddenCount', { count: hiddenCount })
-              : t('navCustomizer.noneHidden')}
-          </span>
-          <div className="flex gap-2">
-            <Button variant="ghost" type="button" onClick={showAll}>
-              {t('navCustomizer.showAll')}
-            </Button>
-            <Button variant="ghost" type="button" onClick={() => resetNavPrefs()}>
-              <RotateCcw className="mr-1.5 h-3.5 w-3.5" />
-              {t('navCustomizer.reset')}
-            </Button>
-            <Button type="button" onClick={onClose}>
-              {t('common.done')}
-            </Button>
-          </div>
-        </div>
+    <div className="space-y-3 p-4 sm:px-5">
+      <div className="flex items-center justify-between text-xs text-text-dim">
+        {hiddenCount > 0
+          ? t('navCustomizer.hiddenCount', { count: hiddenCount })
+          : t('navCustomizer.noneHidden')}
+        <Button variant="ghost" type="button" onClick={showAll}>{t('navCustomizer.showAll')}</Button>
       </div>
-    </Modal>
+      {groups.map((group, groupIndex) => {
+        const groupHidden = prefs.hiddenGroups.includes(group.titleKey)
+        return (
+          <div
+            key={group.titleKey}
+            className={cn(
+              'rounded-xl border border-line bg-panel/40',
+              groupHidden && 'opacity-55',
+            )}
+          >
+            <div className="flex items-center gap-2 border-b border-line px-3 py-2">
+              <group.icon className="h-4 w-4 shrink-0 text-cyan" />
+              <span className="min-w-0 flex-1 truncate text-[13px] font-semibold text-text">
+                {t(group.titleKey)}
+              </span>
+              <button
+                type="button"
+                className="shrink-0 rounded border border-line px-2 py-1 text-[11px] text-text-dim transition hover:border-cyan hover:text-cyan"
+                onClick={() => onlyThisGroup(group.titleKey)}
+              >
+                {t('navCustomizer.onlyThis')}
+              </button>
+              <ReorderButtons
+                canUp={groupIndex > 0}
+                canDown={groupIndex < groups.length - 1}
+                onUp={() => moveGroup(group.titleKey, -1)}
+                onDown={() => moveGroup(group.titleKey, 1)}
+                upLabel={t('navCustomizer.moveUp')}
+                downLabel={t('navCustomizer.moveDown')}
+              />
+              <VisibilityButton
+                hidden={groupHidden}
+                label={groupHidden ? t('navCustomizer.show') : t('navCustomizer.hide')}
+                onClick={() =>
+                  update({ hiddenGroups: toggleIn(prefs.hiddenGroups, group.titleKey) })
+                }
+              />
+            </div>
+            <div className="divide-y divide-line/60">
+              {group.items.map((item, itemIndex) => {
+                const itemHidden = prefs.hiddenItems.includes(item.to)
+                return (
+                  <div
+                    key={item.to}
+                    className={cn(
+                      'flex items-center gap-2 px-3 py-1.5',
+                      itemHidden && 'opacity-55',
+                    )}
+                  >
+                    <item.icon className="h-3.5 w-3.5 shrink-0 text-text-dim" />
+                    <span className="min-w-0 flex-1 truncate text-[12px] text-text">
+                      {item.label || t(item.labelKey)}
+                    </span>
+                    <ReorderButtons
+                      canUp={itemIndex > 0}
+                      canDown={itemIndex < group.items.length - 1}
+                      onUp={() => moveItem(group, item.to, -1)}
+                      onDown={() => moveItem(group, item.to, 1)}
+                      upLabel={t('navCustomizer.moveUp')}
+                      downLabel={t('navCustomizer.moveDown')}
+                    />
+                    <VisibilityButton
+                      hidden={itemHidden}
+                      label={itemHidden ? t('navCustomizer.show') : t('navCustomizer.hide')}
+                      onClick={() =>
+                        update({ hiddenItems: toggleIn(prefs.hiddenItems, item.to) })
+                      }
+                    />
+                  </div>
+                )
+              })}
+            </div>
+          </div>
+        )
+      })}
+    </div>
   )
 }

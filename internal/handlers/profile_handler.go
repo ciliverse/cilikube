@@ -416,6 +416,7 @@ func (h *ProfileHandler) GetActivityLog(c *gin.Context) {
 		return
 	}
 
+	c.Header("Cache-Control", "no-store")
 	activities := make([]gin.H, 0, len(logs))
 	for _, log := range logs {
 		activities = append(activities, gin.H{
@@ -423,7 +424,7 @@ func (h *ProfileHandler) GetActivityLog(c *gin.Context) {
 			"action":    log.Action,
 			"resource":  log.Resource,
 			"timestamp": log.CreatedAt,
-			"details":   log.Details,
+			"details":   publicAuditLog(log).Details,
 			"ip":        log.IPAddress,
 		})
 	}

@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
   createAdminRole,
@@ -8,7 +8,6 @@ import {
   getRolePermissions,
   listAdminRoles,
   setRolePermissions,
-  updateAdminRole,
   type AdminRole,
 } from '@/api/admin'
 import { useAuth } from '@/store/auth'
@@ -24,7 +23,7 @@ export function AdminRolesPage() {
   const [selected, setSelected] = useState<AdminRole | null>(null)
   const [creating, setCreating] = useState(false)
   const [deleteTarget, setDeleteTarget] = useState<AdminRole | null>(null)
-  const [checked, setChecked] = useState<string[]>([])
+  const [draft, setDraft] = useState<{ id: number; names: string[] }>()
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState('')
   const [form, setForm] = useState({ name: '', display_name: '', description: '' })
@@ -47,12 +46,11 @@ export function AdminRolesPage() {
     queryFn: () => getRolePermissions(selected!.id),
   })
 
-  useEffect(() => {
-    if (rolePermsQ.data) setChecked(rolePermsQ.data)
-  }, [rolePermsQ.data])
+  const checked = draft && draft.id === selected?.id ? draft.names : rolePermsQ.data ?? []
+  const canEdit = !!selected && !selected.is_system && rolePermsQ.isSuccess && permsQ.isSuccess && !busy
 
   const roles = rolesQ.data || []
-  const categories = permsQ.data || []
+  const categories = useMemo(() => permsQ.data ?? [], [permsQ.data])
 
   const allPermNames = useMemo(
     () => categories.flatMap((c) => c.permissions.map((p) => p.name)),
@@ -68,23 +66,18 @@ export function AdminRolesPage() {
   }
 
   const togglePerm = (name: string) => {
-    if (selected?.is_system) return
-    setChecked((prev) =>
-      prev.includes(name) ? prev.filter((p) => p !== name) : [...prev, name],
-    )
+    if (!canEdit) return
+    setDraft({ id: selected.id, names: checked.includes(name) ? checked.filter(p => p !== name) : [...checked, name] })
   }
 
   const savePerms = async () => {
-    if (!selected || selected.is_system) return
+    if (!canEdit || draft?.id !== selected.id) return
     setBusy(true)
     setErr('')
     try {
       await setRolePermissions(selected.id, checked)
-      await updateAdminRole(selected.id, {
-        display_name: selected.display_name || selected.name,
-        description: selected.description || '',
-        permissions: checked,
-      })
+      queryClient.setQueryData(['admin-role-perms', selected.id], checked)
+      setDraft(undefined)
       void queryClient.invalidateQueries({ queryKey: ['admin-roles'] })
       void queryClient.invalidateQueries({ queryKey: ['admin-role-perms', selected.id] })
     } catch (e: any) {
@@ -228,7 +221,7 @@ export function AdminRolesPage() {
               <Button
                 type="button"
                 className="px-3 py-1.5 text-xs"
-                disabled={busy}
+                disabled={!canEdit || draft?.id !== selected.id}
                 onClick={() => void savePerms()}
               >
                 {busy ? t('adminPages.saving') : t('common.save')}
@@ -237,6 +230,10 @@ export function AdminRolesPage() {
           </div>
           {!selected ? (
             <EmptyState>{t('adminPages.selectRoleForPermissions')}</EmptyState>
+          ) : rolePermsQ.isError || permsQ.isError ? (
+            <EmptyState>{t('resourceList.failed')}</EmptyState>
+          ) : !rolePermsQ.isSuccess || !permsQ.isSuccess ? (
+            <EmptyState>{t('common.loading')}</EmptyState>
           ) : selected.is_system ? (
             <div className="space-y-3 p-5 text-sm text-text-dim">
               <p>{t('adminPages.systemRoleReadOnly')}</p>
@@ -257,7 +254,7 @@ export function AdminRolesPage() {
             <div className="max-h-[60vh] space-y-4 overflow-auto p-4">
               {categories.map((cat) => (
                 <div key={cat.name}>
-                  <div className="hud-label mb-2">{cat.display_name || cat.name}</div>
+                  <div className="hud-label mb-2">{cat.name === 'operations' ? t('opsPerm.title') : cat.display_name || cat.name}</div>
                   <div className="space-y-1">
                     {cat.permissions.map((p) => {
                       const on = checked.includes(p.name)
@@ -268,6 +265,7 @@ export function AdminRolesPage() {
                         >
                           <input
                             type="checkbox"
+                            disabled={!canEdit}
                             checked={on}
                             onChange={() => togglePerm(p.name)}
                             className="mt-0.5"
@@ -275,7 +273,7 @@ export function AdminRolesPage() {
                           <span>
                             <span className="font-mono text-xs text-cyan">{p.name}</span>
                             <span className="mt-0.5 block text-xs text-text-dim">
-                              {p.display_name || p.description || ''}
+                              {cat.name === 'operations' ? t('opsPerm.' + p.name.split(':')[1]) : p.display_name || p.description || ''}
                             </span>
                           </span>
                         </label>

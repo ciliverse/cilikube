@@ -1,16 +1,23 @@
+import { OIDCPanel } from '@/components/OIDCPanel'
+import { AvailabilityPanel } from '@/components/AvailabilityPanel'
+import { Link } from 'react-router-dom'
+import { validAuditRetention } from '@/lib/auditMaintenance'
 import { useEffect, useState } from 'react'
-import { useQuery } from '@tanstack/react-query'
+import { useCluster } from '@/store/cluster'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { apiGet, apiPost, apiPut } from '@/lib/api'
 import { useAuth } from '@/store/auth'
 import { Badge, Button, Card, PageHeader } from '@/components/ui'
 import { useTheme } from '@/theme/useTheme'
 import { FONT_PACKS, getStoredFontId, setFontId } from '@/theme/fonts'
 import { switchTheme } from '@/theme/switchTheme'
-import { APP_VERSION, formatAppVersion } from '@/lib/version'
+import { formatAppVersion } from '@/lib/version'
 import { useTranslation } from 'react-i18next'
 
 export function AdminSettingsPage() {
   const { t } = useTranslation()
+  const { clusters } = useCluster()
+  const queryClient = useQueryClient()
   const { isAdmin } = useAuth()
   const { themeId, themes } = useTheme()
   const [msg, setMsg] = useState('')
@@ -43,6 +50,7 @@ export function AdminSettingsPage() {
   const [prom, setProm] = useState({
     enabled: false,
     url: '',
+    cluster_urls: {} as Record<string, string>,
     timeout: '15s',
     mode: 'off',
     showcase: false,
@@ -114,6 +122,7 @@ export function AdminSettingsPage() {
       setProm({
         enabled: Boolean(promQ.data.enabled),
         url: String(promQ.data.url || ''),
+        cluster_urls: promQ.data.cluster_urls || {},
         timeout: String(promQ.data.timeout || '15s'),
         mode: String(promQ.data.mode || 'off'),
         showcase: Boolean(promQ.data.showcase),
@@ -175,6 +184,10 @@ export function AdminSettingsPage() {
 
   const saveSecurity = async () => {
     if (!security) return
+    if (!validAuditRetention(security.audit_settings?.retention_days)) {
+      setErr(t('auditOps.invalid'))
+      return
+    }
     setBusy(true)
     setErr('')
     setMsg('')
@@ -241,10 +254,14 @@ export function AdminSettingsPage() {
       await apiPut('/api/v1/settings/prometheus', {
         enabled: prom.enabled,
         url: prom.url.trim(),
+        cluster_urls: prom.cluster_urls,
         timeout: prom.timeout.trim() || '15s',
       })
       setMsg(t('adminSettings.prometheusSaved'))
       await promQ.refetch()
+      for (const key of ['prometheus-status', 'prom-range', 'topology-traffic', 'settings-system']) {
+        void queryClient.invalidateQueries({ queryKey: [key] })
+      }
       await systemQ.refetch()
     } catch (e: any) {
       setErr(e?.message || t('adminSettings.saveFailed'))
@@ -254,9 +271,10 @@ export function AdminSettingsPage() {
   }
 
   const sys = systemQ.data
+  const managed = Boolean(sys?.high_availability)
   const flagLabel = (on: unknown) => (on ? t('adminSettings.on') : t('adminSettings.off'))
   const promTone =
-    prom.mode === 'showcase' || (prom.enabled && prom.url) ? 'ok' : prom.enabled ? 'warn' : 'neutral'
+    prom.mode === 'showcase' || (prom.enabled && (prom.url || Object.values(prom.cluster_urls).some(Boolean))) ? 'ok' : prom.enabled ? 'warn' : 'neutral'
 
   return (
     <div className="flex w-full min-w-0 flex-col gap-4">
@@ -273,7 +291,10 @@ export function AdminSettingsPage() {
           {t('adminSettings.sectionSystem')}
         </h2>
         <div className="flex flex-wrap gap-2 text-sm">
-          <Badge tone="accent">{formatAppVersion(sys?.version || APP_VERSION)}</Badge>
+          <Badge tone="accent">{t('about.frontend')} {formatAppVersion()}</Badge>
+          <Badge tone={sys?.version && formatAppVersion(sys.version) !== formatAppVersion() ? 'warn' : 'neutral'}>
+            {t('about.backend')} {sys?.version ? formatAppVersion(sys.version) : '—'}
+          </Badge>
           <Badge tone="neutral">{sys?.environment || '—'}</Badge>
           <Badge tone="neutral">{sys?.go_version || '—'}</Badge>
         </div>
@@ -289,6 +310,9 @@ export function AdminSettingsPage() {
           </p>
         ) : null}
       </Card>
+
+      <AvailabilityPanel />
+      <OIDCPanel />
 
       <Card className="space-y-3 p-5">
         <h2 className="font-display text-lg font-bold tracking-[0.12em]">{t('adminSettings.ldapTitle')}</h2>
@@ -379,7 +403,7 @@ export function AdminSettingsPage() {
             />
           </label>
         </div>
-        <Button disabled={busy} onClick={() => void saveAi()}>
+        <Button disabled={busy || managed} onClick={() => void saveAi()}>
           {t('adminSettings.saveAi')}
         </Button>
       </Card>
@@ -405,7 +429,7 @@ export function AdminSettingsPage() {
         </label>
         <div className="grid gap-3 md:grid-cols-2">
           <label className="block space-y-1 md:col-span-2">
-            <span className="hud-label">URL</span>
+            <span className="hud-label">{t('adminPages.promLegacy')}</span>
             <input
               className="hud-field font-mono text-xs"
               value={prom.url}
@@ -413,6 +437,20 @@ export function AdminSettingsPage() {
               placeholder="http://prometheus.monitoring.svc:9090"
             />
           </label>
+          {Array.from(new Set([...clusters.map(c => c.id), ...Object.keys(prom.cluster_urls)])).map(id => (
+            <label key={id} className="block min-w-0 space-y-1">
+              <span className="hud-label break-all">{clusters.find(c => c.id === id)?.name} · {id}</span>
+              <input
+                className="hud-field font-mono text-xs"
+                value={prom.cluster_urls[id] || ''}
+                onChange={e => {
+                  const url = e.target.value
+                  setProm(p => ({ ...p, cluster_urls: { ...p.cluster_urls, [id]: url } }))
+                }}
+                placeholder="https://prometheus.example.com"
+              />
+            </label>
+          ))}
           <label className="block space-y-1">
             <span className="hud-label">{t('adminSettings.timeout')}</span>
             <input
@@ -423,7 +461,7 @@ export function AdminSettingsPage() {
             />
           </label>
         </div>
-        <Button disabled={busy} onClick={() => void saveProm()}>
+        <Button disabled={busy || managed || !promQ.isSuccess} onClick={() => void saveProm()}>
           {t('adminSettings.saveProm')}
         </Button>
       </Card>
@@ -507,7 +545,7 @@ export function AdminSettingsPage() {
           />
           {t('adminSettings.autoLinkAccounts')}
         </label>
-        <Button type="button" disabled={busy} onClick={() => void saveOauth()}>
+        <Button type="button" disabled={busy || managed} onClick={() => void saveOauth()}>
           {t('adminSettings.saveOauth')}
         </Button>
       </Card>
@@ -557,7 +595,8 @@ export function AdminSettingsPage() {
               <input
                 type="number"
                 className="hud-field"
-                value={security.audit_settings?.retention_days ?? 30}
+                min={1} max={3650} step={1} disabled={!!security.audit_settings?.auto_prune}
+                value={security.audit_settings?.retention_days ?? 90}
                 onChange={(e) =>
                   setSecurity((s: any) => ({
                     ...s,
@@ -570,6 +609,10 @@ export function AdminSettingsPage() {
               />
             </label>
           </div>
+          <p className="text-xs leading-5 text-text-dim">
+            {t(security.audit_settings?.auto_prune ? 'auditOps.managed' : 'auditOps.disabled')}{' '}
+            <Link className="text-cyan hover:underline" to="/audit?view=maintenance">{t('auditOps.title')}</Link>
+          </p>
           <div className="flex flex-wrap gap-4 text-sm">
             {(
               [
@@ -617,7 +660,7 @@ export function AdminSettingsPage() {
               </label>
             ))}
           </div>
-          <Button type="button" disabled={busy} onClick={() => void saveSecurity()}>
+          <Button type="button" disabled={busy || managed} onClick={() => void saveSecurity()}>
             {t('adminSettings.saveSecurity')}
           </Button>
         </Card>
@@ -740,8 +783,110 @@ export function AdminSettingsPage() {
               />
               {t('adminSettings.betaFeatures')}
             </label>
+            <label className="flex items-center gap-2">
+              <input
+                type="checkbox"
+                checked={Boolean(prefs.feature_flags?.experimental_ui)}
+                onChange={(e) =>
+                  setPrefs((p: any) => ({
+                    ...p,
+                    feature_flags: { ...p.feature_flags, experimental_ui: e.target.checked },
+                  }))
+                }
+              />
+              {t('adminSettings.experimentalUi')}
+            </label>
+            <label className="flex items-center gap-2">
+              <input
+                type="checkbox"
+                checked={Boolean(prefs.notification_settings?.email_notifications)}
+                onChange={(e) =>
+                  setPrefs((p: any) => ({
+                    ...p,
+                    notification_settings: {
+                      ...p.notification_settings,
+                      email_notifications: e.target.checked,
+                    },
+                  }))
+                }
+              />
+              {t('adminSettings.emailNotifications')}
+            </label>
+            <label className="flex items-center gap-2">
+              <input
+                type="checkbox"
+                checked={Boolean(prefs.notification_settings?.browser_notifications)}
+                onChange={(e) =>
+                  setPrefs((p: any) => ({
+                    ...p,
+                    notification_settings: {
+                      ...p.notification_settings,
+                      browser_notifications: e.target.checked,
+                    },
+                  }))
+                }
+              />
+              {t('adminSettings.browserNotifications')}
+            </label>
           </div>
-          <Button type="button" disabled={busy} onClick={() => void savePrefs()}>
+          <div className="grid gap-3 md:grid-cols-2">
+            {(
+              [
+                ['email_to', 'adminSettings.emailTo'],
+                ['smtp_host', 'adminSettings.smtpHost'],
+                ['smtp_username', 'adminSettings.smtpUsername'],
+                ['smtp_from', 'adminSettings.smtpFrom'],
+              ] as const
+            ).map(([key, label]) => (
+              <label key={key} className="block space-y-1">
+                <span className="hud-label">{t(label)}</span>
+                <input
+                  className="hud-field"
+                  value={prefs.notification_settings?.[key] ?? ''}
+                  onChange={(e) =>
+                    setPrefs((p: any) => ({
+                      ...p,
+                      notification_settings: { ...p.notification_settings, [key]: e.target.value },
+                    }))
+                  }
+                />
+              </label>
+            ))}
+            <label className="block space-y-1">
+              <span className="hud-label">{t('adminSettings.smtpPort')}</span>
+              <input
+                type="number"
+                className="hud-field"
+                value={prefs.notification_settings?.smtp_port ?? 587}
+                onChange={(e) =>
+                  setPrefs((p: any) => ({
+                    ...p,
+                    notification_settings: {
+                      ...p.notification_settings,
+                      smtp_port: Number(e.target.value) || 0,
+                    },
+                  }))
+                }
+              />
+            </label>
+            <label className="block space-y-1">
+              <span className="hud-label">{t('adminSettings.smtpPassword')}</span>
+              <input
+                type="password"
+                className="hud-field"
+                autoComplete="new-password"
+                placeholder={prefs.notification_settings?.smtp_password_set ? '••••••••' : ''}
+                value={prefs.notification_settings?.smtp_password ?? ''}
+                onChange={(e) =>
+                  setPrefs((p: any) => ({
+                    ...p,
+                    notification_settings: { ...p.notification_settings, smtp_password: e.target.value },
+                  }))
+                }
+              />
+            </label>
+          </div>
+          <Button type="button" disabled={busy || managed} onClick={() => void savePrefs()}>
             {t('adminSettings.savePreferences')}
           </Button>
         </Card>

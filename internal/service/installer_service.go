@@ -53,38 +53,9 @@ func NewInstallerService(cfg *configs.Config) InstallerService {
 func (s *installerService) InstallMinikube(messageChan chan<- ProgressUpdate, clientGone <-chan struct{}) {
 	defer close(messageChan)
 
-	var minikubeURL string
-	var targetFileName string = "minikube-download"
-	// ** Define standard installation target path **
-	standardInstallTarget := "/usr/local/bin/minikube"
-	if runtime.GOOS == "windows" {
-		s.sendFinalUpdate(messageChan, StepError, 32, 0, "Windows does not yet support automatic installation steps", true, true)
-		return
-	}
-
-	osType := runtime.GOOS
-	arch := runtime.GOARCH
-	release := "latest"
-	switch osType {
-	case "linux":
-		if arch == "amd64" {
-			minikubeURL = fmt.Sprintf("https://github.com/kubernetes/minikube/releases/%s/download/minikube-linux-amd64", release)
-			targetFileName = "minikube-linux-amd64"
-		} else if arch == "arm64" {
-			minikubeURL = fmt.Sprintf("https://github.com/kubernetes/minikube/releases/%s/download/minikube-linux-arm64", release)
-			targetFileName = "minikube-linux-arm64"
-		}
-	case "darwin":
-		if arch == "amd64" {
-			minikubeURL = fmt.Sprintf("https://github.com/kubernetes/minikube/releases/%s/download/minikube-darwin-amd64", release)
-			targetFileName = "minikube-darwin-amd64"
-		} else if arch == "arm64" {
-			minikubeURL = fmt.Sprintf("https://github.com/kubernetes/minikube/releases/%s/download/minikube-darwin-arm64", release)
-			targetFileName = "minikube-darwin-arm64"
-		}
-	}
-	if minikubeURL == "" {
-		s.sendFinalUpdate(messageChan, StepError, 0, 0, fmt.Sprintf("Unsupported OS/Arch combination: %s/%s", osType, arch), true, true)
+	minikubeURL, targetFileName, standardInstallTarget, err := minikubeAsset(runtime.GOOS, runtime.GOARCH, s.cfg.DownloadDir)
+	if err != nil {
+		s.sendFinalUpdate(messageChan, StepError, 0, 0, err.Error(), true, true)
 		return
 	}
 
@@ -118,7 +89,7 @@ func (s *installerService) InstallMinikube(messageChan chan<- ProgressUpdate, cl
 	// --- Step 3: Start ---
 	// Start step now assumes minikube has been successfully installed to standardInstallTarget and may be in PATH
 	// We still pass configuredPath (from config.yaml) as an alternative check path
-	s.executeMinikubeStartStep(messageChan, clientGone, s.cfg.MinikubePath)
+	s.executeMinikubeStartStep(messageChan, clientGone, standardInstallTarget)
 }
 
 // --- executeDownloadStep (remains unchanged) ---
@@ -188,6 +159,19 @@ func (s *installerService) parseCurlProgress(stderr io.ReadCloser, messageChan c
 func (s *installerService) executeInstallStep(messageChan chan<- ProgressUpdate, clientGone <-chan struct{}, downloadedFile, installTarget string) bool {
 	step := StepInstall
 	log.Printf("Step [%s]: Attempting to install %s to %s (requires passwordless sudo)", step, downloadedFile, installTarget)
+	if runtime.GOOS == "windows" {
+		s.sendProgressUpdate(messageChan, step, 31, 10, fmt.Sprintf("Copying %s to %s", downloadedFile, installTarget), "", clientGone)
+		if s.isClientGone(clientGone) {
+			return false
+		}
+		if err := copyFile(downloadedFile, installTarget); err != nil {
+			s.sendFinalUpdate(messageChan, StepError, 32, 0, fmt.Sprintf("Windows install copy failed: %v", err), true, true)
+			return false
+		}
+		s.sendProgressUpdate(messageChan, step, 38, 100, "Minikube copied for the current user", "", clientGone)
+		return true
+	}
+
 	s.sendProgressUpdate(messageChan, step, 31, 10, fmt.Sprintf("Preparing to execute install command (sudo install %s %s)...", downloadedFile, installTarget), "", clientGone)
 
 	// **Security Warning**
@@ -250,7 +234,10 @@ func (s *installerService) executeMinikubeStartStep(messageChan chan<- ProgressU
 	}
 
 	minikubeCmdPath := ""
-	standardInstallPath := "/usr/local/bin/minikube" // Define standard path again for checking
+	standardInstallPath := configuredPath
+	if standardInstallPath == "" {
+		standardInstallPath = "/usr/local/bin/minikube"
+	}
 
 	// 1. Try PATH first
 	foundPath, err := exec.LookPath("minikube")
@@ -260,9 +247,9 @@ func (s *installerService) executeMinikubeStartStep(messageChan chan<- ProgressU
 	} else {
 		log.Printf("Step [%s]: 'minikube' not found in PATH.", step)
 		// 2. Try checking standard installation path (if different from PATH)
-		if _, statErr := os.Stat(standardInstallPath); statErr == nil {
-			// Check execution permissions
-			if info, _ := os.Stat(standardInstallPath); info.Mode()&0111 != 0 {
+		if info, statErr := os.Stat(standardInstallPath); statErr == nil {
+			// Windows PE files do not carry the Unix executable bit.
+			if runtime.GOOS == "windows" || info.Mode()&0111 != 0 {
 				log.Printf("Step [%s]: Found executable file at standard path %s.", step, standardInstallPath)
 				minikubeCmdPath = standardInstallPath
 			} else {
@@ -275,7 +262,7 @@ func (s *installerService) executeMinikubeStartStep(messageChan chan<- ProgressU
 		// 3. If none found above, finally try the path from config file (if provided)
 		if minikubeCmdPath == "" && configuredPath != "" {
 			log.Printf("Step [%s]: Trying to use configured path: %s", step, configuredPath)
-			if info, statErr := os.Stat(configuredPath); statErr == nil && (info.Mode()&0111 != 0) {
+			if info, statErr := os.Stat(configuredPath); statErr == nil && (runtime.GOOS == "windows" || info.Mode()&0111 != 0) {
 				minikubeCmdPath = configuredPath
 				log.Printf("Step [%s]: Using configured path: %s", step, minikubeCmdPath)
 			} else {

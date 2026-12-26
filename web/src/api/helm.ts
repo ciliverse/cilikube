@@ -1,4 +1,4 @@
-import { apiDelete, apiGet, apiPost } from '@/lib/api'
+import { api, getClusterId, apiDelete, apiGet, apiPost } from '@/lib/api'
 
 export type HelmRepo = {
   name: string
@@ -82,9 +82,27 @@ export async function uninstallHelmRelease(namespace: string, name: string) {
   )
 }
 
-export async function rollbackHelmRelease(namespace: string, name: string, revision?: string) {
-  return apiPost<{ output: string }>(
-    `/api/v1/helm/releases/${encodeURIComponent(namespace)}/${encodeURIComponent(name)}/rollback`,
-    revision ? { revision } : {},
-  )
+export type HelmChange = { current: number; chart?: string; version?: string; values?: string; revision?: number }
+export type HelmReview = { preview: boolean; changes: { field: string; values: [string, string] }[] }
+type Detail = {
+  busy: boolean
+  history: { revision: number; status: string; chart: string; updated: string }[]
+  values: Record<string, unknown>
+}
+
+function releasePath(r: HelmRelease) {
+  return '/api/v1/helm/releases/' + encodeURIComponent(r.namespace) + '/' + encodeURIComponent(r.name)
+}
+
+export function getRelease(clusterId: string, r: HelmRelease, signal: AbortSignal) {
+  return apiGet<Detail>(releasePath(r), { clusterId }, signal)
+}
+
+export async function changeHelm(clusterId: string, r: HelmRelease, data: HelmChange, preview: boolean) {
+  if (!clusterId || clusterId !== getClusterId()) throw new Error('Cluster changed')
+  const url = releasePath(r) + (data.revision ? '/rollback' : '') + (preview ? '/_preview' : '')
+  const res = await api.request({ url, method: data.revision ? 'post' : 'put', data, params: { clusterId }, timeout: 370000 })
+  const result: HelmReview = res.data?.data
+  if (result?.preview !== preview || (preview && !Array.isArray(result.changes))) throw new Error('Unexpected Helm response')
+  return result
 }

@@ -1,0 +1,25 @@
+# Self-contained release. Keep this project name and both keys stable across upgrades.
+name: cilikube
+services:
+  backend:
+    image: ghcr.io/ciliverse/cilikube:v1.8.0
+    restart: unless-stopped
+    environment:
+      JWT_SECRET: ${JWT_SECRET:?Supply a strong JWT secret}
+      ENCRYPTION_KEY: ${ENCRYPTION_KEY:?Supply a stable 32-byte encryption key}
+    volumes:
+      - data:/app/data
+      - uploads:/app/uploads
+  frontend:
+    image: ghcr.io/ciliverse/cilikube-web:v1.8.0
+    restart: unless-stopped
+    depends_on:
+      backend:
+        condition: service_healthy
+    environment:
+      CILIKUBE_BACKEND: backend:8080
+    ports:
+      - "127.0.0.1:${CILIKUBE_HTTP_PORT:-8088}:80"
+volumes:
+  data:
+  uploads:

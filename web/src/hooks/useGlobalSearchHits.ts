@@ -1,56 +1,39 @@
-import { useMemo } from 'react'
-import { useQuery } from '@tanstack/react-query'
-import { listClusterResource, listNamespacedResource } from '@/api/resources'
-import { filterResourceHits, type SearchHit } from '@/lib/globalSearch'
+import { useEffect, useState } from 'react'
+import { useQueries } from '@tanstack/react-query'
+import { kinds, searchHits, searchPage } from '@/lib/globalSearch'
+import { useAuth } from '@/store/auth'
 import { useCluster } from '@/store/cluster'
 import { useNamespace } from '@/store/namespace'
 
-/** Client-side multi-kind search. Empty namespace = all namespaces. */
 export function useGlobalSearchHits(query: string, enabled = true) {
   const { clusterId } = useCluster()
   const { namespace } = useNamespace()
-  const ready = Boolean(clusterId) && enabled
-
-  const podsQ = useQuery({
-    queryKey: ['search-pods', clusterId, namespace],
-    enabled: ready,
-    queryFn: () => listNamespacedResource(namespace, 'pods'),
+  const { user, checkPermission } = useAuth()
+  const [settled, setSettled] = useState('')
+  const name = enabled ? query.trim().toLowerCase() : ''
+  useEffect(() => {
+    const timer = window.setTimeout(() => setSettled(name), 260)
+    return () => window.clearTimeout(timer)
+  }, [name])
+  const ready = clusterId && name && settled === name
+  const allowed = ready ? kinds.filter(kind => checkPermission(kind, 'read')) : []
+  const results = useQueries({
+    queries: allowed.map(resource => {
+      const request = { clusterId, namespace: resource === 'nodes' ? '' : namespace, resource, name, labels: '', limit: 100 }
+      return {
+        queryKey: ['quick-search', user?.id ?? user?.username, request],
+        queryFn: async ({ signal }: { signal: AbortSignal }) => {
+          const page = await searchPage(request, signal)
+          return searchHits(resource, page.items, name)
+        },
+        staleTime: 15_000, gcTime: 30_000, retry: false,
+      }
+    }),
   })
-  const depsQ = useQuery({
-    queryKey: ['search-deps', clusterId, namespace],
-    enabled: ready,
-    queryFn: () => listNamespacedResource(namespace, 'deployments'),
-  })
-  const svcsQ = useQuery({
-    queryKey: ['search-svcs', clusterId, namespace],
-    enabled: ready,
-    queryFn: () => listNamespacedResource(namespace, 'services'),
-  })
-  const stsQ = useQuery({
-    queryKey: ['search-sts', clusterId, namespace],
-    enabled: ready,
-    queryFn: () => listNamespacedResource(namespace, 'statefulsets'),
-  })
-  const nodesQ = useQuery({
-    queryKey: ['search-nodes', clusterId],
-    enabled: ready,
-    queryFn: () => listClusterResource('nodes'),
-  })
-
-  const loading =
-    podsQ.isLoading || depsQ.isLoading || svcsQ.isLoading || stsQ.isLoading || nodesQ.isLoading
-
-  const hits: SearchHit[] = useMemo(
-    () =>
-      filterResourceHits(query, {
-        pods: podsQ.data,
-        deployments: depsQ.data,
-        statefulsets: stsQ.data,
-        services: svcsQ.data,
-        nodes: nodesQ.data,
-      }),
-    [query, podsQ.data, depsQ.data, stsQ.data, svcsQ.data, nodesQ.data],
-  )
-
-  return { hits, loading, namespace }
+  return {
+    hits: results.flatMap(r => r.isError ? [] : r.data || []).slice(0, 100),
+    loading: Boolean(clusterId && name && !ready) || results.some(r => r.isLoading),
+    partial: results.some(r => r.isError),
+    namespace,
+  }
 }

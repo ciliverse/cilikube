@@ -1,7 +1,9 @@
 {
   "name": "cilikube-desktop",
-  "version": "1.7.0",
+  "desktopName": "website.cillian.cilikube.desktop",
+  "version": "1.8.0",
   "private": true,
+  "packageManager": "pnpm@10.33.0",
   "description": "CiliKube desktop shell (Electron + Go sidecar)",
   "main": "dist/main.js",
   "author": "ciliverse",
@@ -16,12 +18,13 @@
     "start": "pnpm build && electron .",
     "pack:win": "pnpm prepare:resources && pnpm build && electron-builder --win --x64 --publish never",
     "pack:mac": "pnpm prepare:resources && pnpm build && electron-builder --mac --arm64 --publish never",
+    "pack:mac:x64": "pnpm prepare:resources && pnpm build && electron-builder --mac --x64 --publish never",
     "pack:linux": "pnpm prepare:resources && pnpm build && electron-builder --linux --x64 --publish never",
     "pack:dir": "pnpm prepare:resources && pnpm build && electron-builder --dir --publish never"
   },
   "devDependencies": {
     "@types/node": "^22.13.10",
-    "electron": "^35.1.2",
+    "electron": "45.8.2",
     "electron-builder": "^26.0.12",
     "typescript": "^5.8.2"
   },
@@ -58,6 +61,13 @@
         ]
       },
       {
+        "from": "resources-staging/plugins",
+        "to": "plugins",
+        "filter": [
+          "**/*"
+        ]
+      },
+      {
         "from": "resources-staging/pkg",
         "to": "pkg",
         "filter": [
@@ -89,19 +99,13 @@
       "hardenedRuntime": false,
       "gatekeeperAssess": false,
       "identity": null,
-      "target": [
-        {
-          "target": "dmg",
-          "arch": [
-            "arm64"
-          ]
-        }
-      ],
+      "target": ["dmg"],
       "artifactName": "CiliKube-${version}-mac-${arch}.${ext}"
     },
     "linux": {
       "icon": "assets/icon.png",
       "category": "Development",
+      "syncDesktopName": true,
       "target": [
         {
           "target": "AppImage",

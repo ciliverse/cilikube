@@ -30,10 +30,15 @@ function parseNum(v: unknown) {
   return Number.isFinite(n) ? n : 0
 }
 
+function parseCores(v: unknown) {
+  return parseNum(v) / (String(v).endsWith('m') ? 1000 : 1)
+}
+
 function parseMemoryGi(v: unknown) {
   const s = String(v || '')
   if (!s) return 0
   if (/Gi/i.test(s)) return parseNum(s)
+  if (/Ki/i.test(s)) return parseNum(s) / (1024 ** 2)
   if (/Mi/i.test(s)) return parseNum(s) / 1024
   if (/Ti/i.test(s)) return parseNum(s) * 1024
   // raw bytes
@@ -68,11 +73,11 @@ export function parseNodeMetricsSummary(nodes: NodeMetricsRow[]): NodeMetricsSum
   let totalMemoryRequestsPercent = 0
 
   for (const node of nodes) {
-    totalCpuCapacity += parseNum(node.cpuCapacity || node.cpuCores)
-    totalMemoryGi += parseMemoryGi(node.memoryCapacity || node.memoryBytes)
+    totalCpuCapacity += parseCores(node.cpuCapacity)
+    totalMemoryGi += parseMemoryGi(node.memoryCapacity)
     totalCpuUsagePercent += parseNum(node.cpuPercent)
     totalMemoryUsagePercent += parseNum(node.memoryPercent)
-    totalCpuRequests += parseNum(node.cpuRequests)
+    totalCpuRequests += parseCores(node.cpuRequests)
     totalCpuRequestsPercent += parseNum(node.cpuRequestsPercent)
     totalMemoryRequests += parseMemoryGi(node.memoryRequests)
     totalMemoryRequestsPercent += parseNum(node.memoryRequestsPercent)
@@ -88,8 +93,8 @@ export function parseNodeMetricsSummary(nodes: NodeMetricsRow[]): NodeMetricsSum
     avgCpuUsagePercent: round2(totalCpuUsagePercent / n),
     avgMemoryUsagePercent: round2(totalMemoryUsagePercent / n),
     totalCpuRequests: round2(totalCpuRequests),
-    totalCpuRequestsPercent: round2(totalCpuRequestsPercent / n),
+    totalCpuRequestsPercent: round2(totalCpuCapacity ? 100 * totalCpuRequests / totalCpuCapacity : totalCpuRequestsPercent / n),
     totalMemoryRequests: round2(totalMemoryRequests),
-    totalMemoryRequestsPercent: round2(totalMemoryRequestsPercent / n),
+    totalMemoryRequestsPercent: round2(totalMemoryGi ? 100 * totalMemoryRequests / totalMemoryGi : totalMemoryRequestsPercent / n),
   }
 }

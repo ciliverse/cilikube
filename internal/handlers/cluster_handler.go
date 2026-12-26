@@ -1,11 +1,14 @@
 package handlers
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 
 	"github.com/ciliverse/cilikube/internal/models"
 	"github.com/ciliverse/cilikube/internal/service"
+	"github.com/ciliverse/cilikube/internal/store"
+	"github.com/ciliverse/cilikube/pkg/auth"
 	"github.com/ciliverse/cilikube/pkg/utils"
 	"github.com/gin-gonic/gin"
 )
@@ -44,16 +47,16 @@ func (h *ClusterHandler) ListClusters(c *gin.Context) {
 
 // GetFleetSummary returns a multi-cluster health rollup for the fleet page.
 func (h *ClusterHandler) GetFleetSummary(c *gin.Context) {
-	sum := h.service.GetFleetSummary()
-	d := h.decision(c)
-	if sum != nil && !d.Unrestricted {
-		filtered := sum.Clusters[:0]
-		for _, card := range sum.Clusters {
-			if d.AllowsCluster(card.ID) {
-				filtered = append(filtered, card)
-			}
-		}
-		sum.Clusters = filtered
+	access := h.decision(c)
+	id, selected := c.GetQuery("clusterId")
+	if selected && (id == "" || !access.AllowsCluster(id)) {
+		utils.ApiError(c, http.StatusForbidden, "access denied for this cluster")
+		return
+	}
+	sum := h.service.GetFleetSummary(c.Request.Context(), access, id)
+	if selected && len(sum.Clusters) == 0 {
+		utils.ApiError(c, http.StatusNotFound, "cluster unavailable")
+		return
 	}
 	utils.ApiSuccess(c, sum, "successfully retrieved fleet summary")
 }
@@ -80,11 +83,12 @@ func (h *ClusterHandler) CreateCluster(c *gin.Context) {
 		utils.ApiError(c, http.StatusBadRequest, "request parameter error", err.Error())
 		return
 	}
-	if err := h.service.CreateCluster(req); err != nil {
+	id, err := h.service.CreateCluster(req)
+	if err != nil {
 		utils.ApiError(c, http.StatusInternalServerError, "failed to create cluster", err.Error())
 		return
 	}
-	utils.ApiSuccess(c, nil, "cluster created successfully")
+	utils.ApiSuccess(c, gin.H{"id": id}, "cluster created successfully")
 }
 
 // ListLocalKubeContexts lists contexts from the API host kubeconfig.
@@ -131,6 +135,10 @@ func (h *ClusterHandler) UpdateCluster(c *gin.Context) {
 func (h *ClusterHandler) DeleteCluster(c *gin.Context) {
 	clusterID := c.Param("id")
 	if err := h.service.DeleteClusterByID(clusterID); err != nil {
+		if errors.Is(err, store.ErrClusterInUse) {
+			utils.ApiError(c, http.StatusConflict, store.ErrClusterInUse.Error())
+			return
+		}
 		utils.ApiError(c, http.StatusInternalServerError, "failed to delete cluster", err.Error())
 		return
 	}
@@ -170,6 +178,11 @@ func (h *ClusterHandler) SetActiveCluster(c *gin.Context) {
 		return
 	}
 
+	auth.SetAuditTarget(c, targetID, "")
+	if !h.decision(c).AllowsCluster(targetID) {
+		utils.ApiError(c, http.StatusForbidden, "access denied for this cluster")
+		return
+	}
 	if err := h.service.SetActiveCluster(targetID); err != nil {
 		utils.ApiError(c, http.StatusInternalServerError, "failed to switch active cluster", err.Error())
 		return
@@ -191,7 +204,7 @@ func (h *ClusterHandler) SetActiveCluster(c *gin.Context) {
 // GetActiveCluster gets the current active cluster
 func (h *ClusterHandler) GetActiveCluster(c *gin.Context) {
 	activeClusterID := h.service.GetActiveClusterID()
-	if activeClusterID == "" {
+	if activeClusterID == "" || !h.decision(c).AllowsCluster(activeClusterID) {
 		utils.ApiError(c, http.StatusNotFound, "no active cluster currently", "please add and activate a cluster first")
 		return
 	}

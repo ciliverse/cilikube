@@ -9,7 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"sync"
+	"slices"
 
 	"github.com/ciliverse/cilikube/internal/models"
 	"github.com/ciliverse/cilikube/internal/store"
@@ -29,63 +29,44 @@ func (u passkeyUser) WebAuthnName() string                       { return u.name
 func (u passkeyUser) WebAuthnDisplayName() string                { return u.display }
 func (u passkeyUser) WebAuthnCredentials() []webauthn.Credential { return u.credentials }
 
-type passkeySessions struct {
-	sync.Mutex
-	items map[string]webauthn.SessionData
+type passkeyChallenge struct {
+	Session      webauthn.SessionData
+	Origin       string
+	OwnerSession string
 }
 
-func (p *passkeySessions) put(data webauthn.SessionData) string {
+func (s *AuthService) beginPasskey(session webauthn.SessionData, origin, ownerSession string) (string, error) {
 	buf := make([]byte, 16)
-	_, _ = rand.Read(buf)
-	id := hex.EncodeToString(buf)
-	p.Lock()
-	if p.items == nil {
-		p.items = map[string]webauthn.SessionData{}
+	if _, err := rand.Read(buf); err != nil {
+		return "", err
 	}
-	p.items[id] = data
-	p.Unlock()
-	return id
+	id := hex.EncodeToString(buf)
+	err := s.passkeys.put(id, passkeyChallenge{Session: session, Origin: origin, OwnerSession: ownerSession})
+	if err != nil {
+		return "", err
+	}
+	return id, nil
 }
-
-func (p *passkeySessions) take(id string) (webauthn.SessionData, bool) {
-	p.Lock()
-	defer p.Unlock()
-	data, ok := p.items[id]
-	delete(p.items, id)
-	return data, ok
-}
-
-var passkeySessionStore passkeySessions
 
 func (s *AuthService) webAuthn(origin string) (*webauthn.WebAuthn, error) {
-	rpid := "localhost"
-	origins := []string{"http://localhost:8888", "http://127.0.0.1:8888"}
+	parsed, err := url.Parse(origin)
+	if err != nil || parsed.Hostname() == "" || parsed.User != nil || parsed.Path != "" ||
+		parsed.RawQuery != "" || parsed.Fragment != "" || (parsed.Scheme != "https" && parsed.Scheme != "http") {
+		return nil, errors.New("valid WebAuthn origin required")
+	}
+	rpid := parsed.Hostname()
 	if s.config != nil {
 		if s.config.WebAuthn.RPID != "" {
 			rpid = s.config.WebAuthn.RPID
 		}
-		if len(s.config.WebAuthn.Origins) > 0 {
-			origins = s.config.WebAuthn.Origins
+		if allowed := s.config.WebAuthn.Origins; len(allowed) > 0 && !slices.Contains(allowed, origin) {
+			return nil, errors.New("WebAuthn origin is not allowed")
 		}
 	}
-	if origin != "" {
-		if parsed, err := url.Parse(origin); err == nil && parsed.Hostname() != "" && s.config != nil && s.config.WebAuthn.RPID == "" {
-			rpid = parsed.Hostname()
-		}
-		found := false
-		for _, item := range origins {
-			if item == origin {
-				found = true
-			}
-		}
-		if !found {
-			origins = append(origins, origin)
-		}
-	}
+	// Bind each ceremony to the origin that initiated it, even when multiple
+	// origins are configured for the same relying party.
 	return webauthn.New(&webauthn.Config{
-		RPID:          rpid,
-		RPDisplayName: "CiliKube",
-		RPOrigins:     origins,
+		RPID: rpid, RPDisplayName: "CiliKube", RPOrigins: []string{origin},
 	})
 }
 
@@ -124,30 +105,32 @@ func (s *AuthService) passkeyUser(user *store.User) (passkeyUser, error) {
 }
 
 // BeginPasskeyRegister starts enrollment for the signed-in user.
-func (s *AuthService) BeginPasskeyRegister(userID uint, origin string) (string, *protocol.CredentialCreation, error) {
+func (s *AuthService) BeginPasskeyRegister(userID uint, origin, ownerSession string) (string, *protocol.CredentialCreation, error) {
 	wa, err := s.webAuthn(origin)
 	if err != nil {
 		return "", nil, err
 	}
 	user, err := s.store.GetUserByID(userID)
-	if err != nil {
-		return "", nil, errors.New("user not found")
+	if err != nil || !user.IsActive || user.AuthSource == "oidc" || ownerSession == "" {
+		return "", nil, errors.New("active session required")
 	}
 	account, err := s.passkeyUser(user)
 	if err != nil {
 		return "", nil, err
 	}
-	creation, session, err := wa.BeginRegistration(account)
+	// Sign-in is username-less and requires a discoverable credential.
+	creation, session, err := wa.BeginRegistration(account, webauthn.WithResidentKeyRequirement(protocol.ResidentKeyRequirementRequired))
 	if err != nil {
 		return "", nil, err
 	}
-	return passkeySessionStore.put(*session), creation, nil
+	id, err := s.beginPasskey(*session, origin, ownerSession)
+	return id, creation, err
 }
 
 // FinishPasskeyRegister stores a credential created by the browser.
-func (s *AuthService) FinishPasskeyRegister(userID uint, sessionID string, req *http.Request) error {
-	session, ok := passkeySessionStore.take(sessionID)
-	if !ok {
+func (s *AuthService) FinishPasskeyRegister(userID uint, sessionID, ownerSession string, req *http.Request) error {
+	pending, ok := s.passkeys.consume(sessionID, nil)
+	if !ok || ownerSession == "" || ownerSession != pending.OwnerSession || pending.Origin != req.Header.Get("Origin") {
 		return errors.New("passkey registration expired")
 	}
 	wa, err := s.webAuthn(req.Header.Get("Origin"))
@@ -155,14 +138,14 @@ func (s *AuthService) FinishPasskeyRegister(userID uint, sessionID string, req *
 		return err
 	}
 	user, err := s.store.GetUserByID(userID)
-	if err != nil {
+	if err != nil || !user.IsActive {
 		return errors.New("user not found")
 	}
 	account, err := s.passkeyUser(user)
 	if err != nil {
 		return err
 	}
-	cred, err := wa.FinishRegistration(account, session, req)
+	cred, err := wa.FinishRegistration(account, pending.Session, req)
 	if err != nil {
 		return err
 	}
@@ -191,13 +174,14 @@ func (s *AuthService) BeginPasskeyLogin(origin string) (string, *protocol.Creden
 	if err != nil {
 		return "", nil, err
 	}
-	return passkeySessionStore.put(*session), assertion, nil
+	id, err := s.beginPasskey(*session, origin, "")
+	return id, assertion, err
 }
 
 // FinishPasskeyLogin verifies an assertion and issues the normal session JWT.
 func (s *AuthService) FinishPasskeyLogin(sessionID string, req *http.Request, ip, ua string) (*models.LoginResponse, error) {
-	session, ok := passkeySessionStore.take(sessionID)
-	if !ok {
+	pending, ok := s.passkeys.consume(sessionID, nil)
+	if !ok || pending.OwnerSession != "" || pending.Origin != req.Header.Get("Origin") {
 		return nil, errors.New("passkey login expired")
 	}
 	wa, err := s.webAuthn(req.Header.Get("Origin"))
@@ -223,11 +207,11 @@ func (s *AuthService) FinishPasskeyLogin(sessionID string, req *http.Request, ip
 		}
 		matched = user
 		return account, nil
-	}, session, req)
+	}, pending.Session, req)
 	if err != nil {
 		return nil, err
 	}
-	if matched == nil || !matched.IsActive {
+	if matched == nil || !matched.IsActive || matched.AuthSource == "oidc" {
 		return nil, errors.New("passkey user is not active")
 	}
 	return s.finishLogin(matched, ip, ua, "passkey")

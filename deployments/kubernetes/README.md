@@ -4,42 +4,29 @@ This directory contains Kubernetes manifests for deploying CiliKube in a Kuberne
 
 ## Quick Start
 
+Use a private copy of these manifests. The backend and frontend use the same v1.8.0 release from GHCR. When mirroring them, update both image references. Set both values in `secret.yaml` to unique secrets and review the cluster permissions in `rbac.yaml`. Keep the same encryption key on upgrades.
+
+Run these commands from the prepared manifest directory. Apply `ingress.yaml` separately when an Ingress controller is available.
+
 ```bash
-# Apply all manifests
-kubectl apply -f deployments/kubernetes/
-
-# Check deployment status
-kubectl get pods -l app=cilikube
-
-# Access the application
-kubectl port-forward service/cilikube-frontend 8080:80
+kubectl apply -f namespace.yaml
+kubectl apply -f secret.yaml -f configmap.yaml -f pvc.yaml -f rbac.yaml
+kubectl apply -f service-backend.yaml -f service-frontend.yaml
+kubectl apply -f deployment-backend.yaml -f deployment-frontend.yaml
+kubectl -n cilikube rollout status deployment/cilikube-backend
+kubectl -n cilikube rollout status deployment/cilikube-frontend
+kubectl -n cilikube port-forward svc/cilikube-frontend 8888:80
 ```
 
-## Prerequisites
+Open `http://127.0.0.1:8888` and check `curl -fsS http://127.0.0.1:8888/api/v1/auth/oauth/providers` in a second terminal. The response should be JSON. Use another local port if Vite is already using 8888. The frontend proxies the API, WebSockets, plugin assets and uploads to `cilikube-backend:8080`.
 
-- Kubernetes cluster v1.20+
-- kubectl configured to access your cluster
-- StorageClass available for persistent volumes
-- LoadBalancer or Ingress controller (for external access)
+For Ingress, configure the hostname, ingress class, TLS and DNS, then run `kubectl apply -f ingress.yaml`. Check the same API path and open a terminal through the hostname. The supplied Nginx Ingress limits request bodies to 50 MiB. Adjust the limit when uploading larger offline bundles.
 
-## Architecture
+## Installation requirements
 
-```
-┌─────────────────┐    ┌─────────────────┐
-│   Frontend      │    │   Backend       │
-│   (cilikube-ui) │────│   (cilikube)    │
-└─────────────────┘    └─────────────────┘
-         │                       │
-         │              ┌─────────────────┐
-         │              │   MySQL         │
-         │              │   (optional)    │
-         │              └─────────────────┘
-         │
-┌─────────────────┐    ┌─────────────────┐
-│   Prometheus    │    │   Grafana       │
-│   (monitoring)  │────│   (dashboard)   │
-└─────────────────┘    └─────────────────┘
-```
+Use a cluster with an available storage class, a compatible kubectl and a dedicated namespace. The supplied manifests use the stable networking and apps APIs. The console integration tests use Kubernetes 1.36.2.
+
+The backend uses SQLite with a 5 GiB ReadWriteOnce claim mounted at `/app/data`. Keep one backend and use the Recreate strategy during upgrades. To scale the API, first migrate to shared PostgreSQL and use the [Helm high availability profile](../helm/README.md#high-availability). Avoid enabling an HPA on these manifests.
 
 ## Manifests
 
@@ -58,288 +45,34 @@ kubectl port-forward service/cilikube-frontend 8080:80
 
 ## Configuration
 
-### Environment Variables
+### Secrets and ConfigMap
 
-The backend deployment supports the following environment variables:
+The `cilikube-secrets` Secret supplies `JWT_SECRET` and `ENCRYPTION_KEY`. Use `openssl rand -hex 32` and `openssl rand -hex 16` respectively for new installations. Keep generated values outside version control. The backend needs write access to its data volume as group 1001.
 
-```yaml
-env:
-- name: GIN_MODE
-  value: "release"
-- name: CILIKUBE_CONFIG_PATH
-  value: "/app/configs/config.yaml"
-- name: KUBECONFIG
-  value: "/etc/kubeconfig/config"
-```
+The `cilikube-config` ConfigMap is mounted read-only. Set `prometheus.enabled` and `prometheus.cluster_urls` in its embedded config, using the registered cluster IDs as keys and independent Prometheus base URLs as values. Restart the backend after applying ConfigMap changes.
 
-### Secrets
+The Kubernetes service account in [rbac.yaml](rbac.yaml) has broad permissions, including access to Secrets and role bindings. Review and reduce the permissions for your deployment. Imported clusters use their own credentials. For existing installations, keep the original keys and back up the data before applying any upgrade.
 
-Create secrets for sensitive data:
-
-```bash
-# JWT secret
-kubectl create secret generic cilikube-jwt \
-  --from-literal=secret=your-jwt-secret
-
-# Database credentials (if using external database)
-kubectl create secret generic cilikube-db \
-  --from-literal=username=cilikube \
-  --from-literal=password=your-password
-```
-
-### ConfigMap
-
-Configuration files are mounted via ConfigMap:
-
-```bash
-# Create ConfigMap from local config
-kubectl create configmap cilikube-config \
-  --from-file=configs/config.yaml
-```
-
-## Storage
-
-### Persistent Volumes
-
-The deployment uses PersistentVolumeClaims for:
-- Configuration storage
-- Log storage
-- Database storage (if using MySQL)
-
-### StorageClass
-
-Ensure you have a default StorageClass or specify one:
-
-```yaml
-apiVersion: v1
-kind: PersistentVolumeClaim
-metadata:
-  name: cilikube-config
-spec:
-  storageClassName: fast-ssd  # Specify your StorageClass
-  accessModes:
-    - ReadWriteOnce
-  resources:
-    requests:
-      storage: 1Gi
-```
-
-## Networking
-
-### Services
-
-- **Backend Service**: ClusterIP on port 8080
-- **Frontend Service**: ClusterIP on port 80
-- **Database Service**: ClusterIP on port 3306 (if enabled)
-
-### Ingress
-
-Configure ingress for external access:
-
-```yaml
-apiVersion: networking.k8s.io/v1
-kind: Ingress
-metadata:
-  name: cilikube-ingress
-  annotations:
-    kubernetes.io/ingress.class: nginx
-    cert-manager.io/cluster-issuer: letsencrypt-prod
-spec:
-  tls:
-  - hosts:
-    - cilikube.example.com
-    secretName: cilikube-tls
-  rules:
-  - host: cilikube.example.com
-    http:
-      paths:
-      - path: /
-        pathType: Prefix
-        backend:
-          service:
-            name: cilikube-frontend
-            port:
-              number: 80
-      - path: /api
-        pathType: Prefix
-        backend:
-          service:
-            name: cilikube-backend
-            port:
-              number: 8080
-```
-
-## RBAC
-
-CiliKube requires specific Kubernetes permissions:
-
-```yaml
-apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRole
-metadata:
-  name: cilikube-role
-rules:
-- apiGroups: [""]
-  resources: ["pods", "services", "configmaps", "secrets"]
-  verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
-- apiGroups: ["apps"]
-  resources: ["deployments", "replicasets"]
-  verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
-```
-
-## Monitoring
-
-### Prometheus
-
-Deploy Prometheus for metrics collection:
-
-```bash
-# Apply Prometheus manifests
-kubectl apply -f monitoring/prometheus/
-```
-
-### Grafana
-
-Deploy Grafana for visualization:
-
-```bash
-# Apply Grafana manifests
-kubectl apply -f monitoring/grafana/
-```
-
-## Scaling
-
-### Horizontal Pod Autoscaler
-
-Enable auto-scaling based on CPU/memory:
-
-```yaml
-apiVersion: autoscaling/v2
-kind: HorizontalPodAutoscaler
-metadata:
-  name: cilikube-backend-hpa
-spec:
-  scaleTargetRef:
-    apiVersion: apps/v1
-    kind: Deployment
-    name: cilikube-backend
-  minReplicas: 2
-  maxReplicas: 10
-  metrics:
-  - type: Resource
-    resource:
-      name: cpu
-      target:
-        type: Utilization
-        averageUtilization: 70
-```
-
-### Vertical Pod Autoscaler
-
-Enable VPA for automatic resource adjustment:
-
-```yaml
-apiVersion: autoscaling.k8s.io/v1
-kind: VerticalPodAutoscaler
-metadata:
-  name: cilikube-backend-vpa
-spec:
-  targetRef:
-    apiVersion: apps/v1
-    kind: Deployment
-    name: cilikube-backend
-  updatePolicy:
-    updateMode: "Auto"
-```
-
-## Security
-
-### Pod Security Standards
-
-Apply pod security standards:
-
-```yaml
-apiVersion: v1
-kind: Namespace
-metadata:
-  name: cilikube
-  labels:
-    pod-security.kubernetes.io/enforce: restricted
-    pod-security.kubernetes.io/audit: restricted
-    pod-security.kubernetes.io/warn: restricted
-```
-
-### Network Policies
-
-Implement network segmentation:
-
-```yaml
-apiVersion: networking.k8s.io/v1
-kind: NetworkPolicy
-metadata:
-  name: cilikube-network-policy
-spec:
-  podSelector:
-    matchLabels:
-      app: cilikube
-  policyTypes:
-  - Ingress
-  - Egress
-  ingress:
-  - from:
-    - podSelector:
-        matchLabels:
-          app: cilikube-frontend
-    ports:
-    - protocol: TCP
-      port: 8080
-```
+The SQLite claim does not persist files outside `/app/data`. Provide separate storage for user uploads if they must survive Pod replacement. Configure a reverse proxy or Ingress for TLS and WebSocket traffic. Keep the metrics endpoint private.
 
 ## Troubleshooting
 
-### Common Issues
-
-1. **Pod not starting**
-   ```bash
-   kubectl describe pod <pod-name>
-   kubectl logs <pod-name>
-   ```
-
-2. **Service not accessible**
-   ```bash
-   kubectl get svc
-   kubectl describe svc cilikube-backend
-   ```
-
-3. **Ingress not working**
-   ```bash
-   kubectl get ingress
-   kubectl describe ingress cilikube-ingress
-   ```
-
-### Debug Commands
-
 ```bash
-# Check all resources
-kubectl get all -l app=cilikube
-
-# Check events
-kubectl get events --sort-by=.metadata.creationTimestamp
-
-# Check resource usage
-kubectl top pods
-kubectl top nodes
-
-# Port forward for debugging
-kubectl port-forward deployment/cilikube-backend 8080:8080
+kubectl -n cilikube get pods,svc,pvc
+kubectl -n cilikube describe deployment cilikube-backend
+kubectl -n cilikube logs deployment/cilikube-backend --tail=100
+kubectl -n cilikube get events --sort-by=.metadata.creationTimestamp
 ```
 
-## Cleanup
+Check Secret values, storage permissions and probe responses if the backend never becomes ready. A failing frontend typically indicates a mismatched image, a missing Service or an incorrect upstream. Verify the reported version at `/api/v1/system/version`.
+
+## Uninstall
+
+Back up the database, keys and uploads first. In the private manifest directory, remove only the components you installed. Keep the Secret, PVC and namespace until you have verified the backup and retention requirements.
 
 ```bash
-# Delete all CiliKube resources
-kubectl delete -f deployments/kubernetes/
-
-# Or delete by label
-kubectl delete all -l app=cilikube
+kubectl delete -f deployment-frontend.yaml -f deployment-backend.yaml
+kubectl delete -f service-frontend.yaml -f service-backend.yaml
 ```
+
+Remove any dedicated Ingress, service account, ClusterRole and ClusterRoleBinding when they are no longer used. Check for shared bindings before deleting cluster-scoped resources.

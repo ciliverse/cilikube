@@ -1,53 +1,26 @@
-import { metaName, metaNamespace } from '@/api/resources'
+import { createReadQueue } from './readQueue'
+import { listResourcePage, type PageRequest } from '@/api/resources'
 
-export type SearchHit = {
-  kind: string
-  name: string
-  namespace?: string
-  to: string
+export const searchKinds = {
+  pods: 'Pod', deployments: 'Deployment', services: 'Service', statefulsets: 'StatefulSet', nodes: 'Node',
+} as const
+export type SearchKind = keyof typeof searchKinds
+export const kinds = Object.keys(searchKinds) as SearchKind[]
+
+export function searchHits(kind: SearchKind, items: any[], needle: string) {
+  const result = []
+  for (const item of items) {
+    const { name, namespace } = item.metadata || {}
+    if (!name || !name.toLowerCase().includes(needle.toLowerCase())) continue
+    const ns = kind === 'nodes' ? undefined : namespace
+    if (kind !== 'nodes' && !ns) continue
+    const path = ns ? '/' + encodeURIComponent(ns) : ''
+    result.push({ kind: searchKinds[kind], name, namespace: ns, to: '/' + kind + path + '/' + encodeURIComponent(name) })
+  }
+  return result
 }
 
-export function filterResourceHits(
-  needle: string,
-  resources: {
-    pods?: any[]
-    deployments?: any[]
-    statefulsets?: any[]
-    services?: any[]
-    nodes?: any[]
-  },
-  limit = 100,
-): SearchHit[] {
-  const q = needle.trim().toLowerCase()
-  if (!q) return []
-
-  const out: SearchHit[] = []
-
-  const pushNamespaced = (items: any[] | undefined, kind: string, path: string) => {
-    for (const item of items || []) {
-      const name = metaName(item)
-      if (!name.toLowerCase().includes(q)) continue
-      const ns = metaNamespace(item)
-      out.push({ kind, name, namespace: ns, to: `/${path}/${ns}/${name}` })
-      if (out.length >= limit) return
-    }
-  }
-
-  pushNamespaced(resources.pods, 'Pod', 'pods')
-  if (out.length >= limit) return out
-  pushNamespaced(resources.deployments, 'Deployment', 'deployments')
-  if (out.length >= limit) return out
-  pushNamespaced(resources.statefulsets, 'StatefulSet', 'statefulsets')
-  if (out.length >= limit) return out
-  pushNamespaced(resources.services, 'Service', 'services')
-  if (out.length >= limit) return out
-
-  for (const n of resources.nodes || []) {
-    const name = metaName(n)
-    if (!name.toLowerCase().includes(q)) continue
-    out.push({ kind: 'Node', name, to: `/nodes/${name}` })
-    if (out.length >= limit) break
-  }
-
-  return out
+const queue = createReadQueue(6)
+export function searchPage(request: PageRequest, signal: AbortSignal) {
+  return queue(signal, () => listResourcePage({ ...request, namesOnly: true }, signal))
 }

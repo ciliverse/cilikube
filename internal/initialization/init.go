@@ -2,6 +2,8 @@ package initialization
 
 import (
 	"log"
+	"os"
+	"strings"
 
 	"github.com/casbin/casbin/v2"
 	"github.com/ciliverse/cilikube/configs"
@@ -10,6 +12,7 @@ import (
 	"github.com/ciliverse/cilikube/internal/service"
 	"github.com/ciliverse/cilikube/internal/store"
 	"github.com/ciliverse/cilikube/pkg/auth"
+	"github.com/ciliverse/cilikube/pkg/database"
 	"github.com/ciliverse/cilikube/pkg/k8s"
 	"github.com/ciliverse/cilikube/pkg/metrics"
 	"github.com/gin-gonic/gin"
@@ -33,7 +36,6 @@ func InitializeServices(k8sManager *k8s.ClusterManager, store store.Store, cfg *
 		NodeOpsService:     service.NewNodeOpsService(),
 		PodLogsService:     service.NewPodLogsService(),
 		SummaryService:     service.NewSummaryService(),
-		EventService:       service.NewEventService(k8sManager),
 		CRDService:         service.NewCRDService(),
 		AuthService:        authService,
 		OAuthService:       service.NewOAuthService(store, cfg, authService.GetSecurityService()),
@@ -42,10 +44,19 @@ func InitializeServices(k8sManager *k8s.ClusterManager, store store.Store, cfg *
 		MonitoringService:  service.NewMonitoringService(store, cfg, auditService),
 		PrometheusService:  service.NewPrometheusService(cfg),
 	}
+	pluginDB := database.DB
+	if cfg.GetStorageType() != "database" {
+		pluginDB = nil
+	}
+	appServices.Plugins = service.NewPluginService("plugins", pluginDB, resourceFactory)
+	appServices.OIDC = service.NewOIDCService(cfg, database.DB, authService)
+	appServices.Availability = service.NewAvailability(cfg, database.DB, k8sManager)
+	appServices.ProvisionService = service.NewCoordinatedProvisionService(database.DB, cfg.Server.EncryptionKey, appServices.ClusterService, appServices.Availability.Coordinator)
+	appServices.ProvisionService.ConfigureRolloutChecks(appServices.PrometheusService, cfg.AddonRanges)
 	appServices.NavPolicyService = service.NewNavPolicyService(store, appServices.RoleService)
 	appServices.TopologyService = service.NewTopologyService(appServices.PrometheusService)
-	appServices.TimelineService = service.NewTimelineService(k8sManager, appServices.EventService)
-	appServices.TimelineService.Start()
+	appServices.TimelineService = service.NewTimelineService(k8sManager)
+	// Start workers after shared configuration and policy initialization.
 	// PodExecService uses per-request rest.Config (multi-cluster safe)
 	appServices.PodExecService = service.NewPodExecService()
 	appServices.PodPortForwardService = service.NewPodPortForwardService()
@@ -94,8 +105,12 @@ func InitializeServices(k8sManager *k8s.ClusterManager, store store.Store, cfg *
 	initializeResourceService(resourceFactory, "csidrivers", &appServices.CSIDriverService)
 	initializeResourceService(resourceFactory, "csinodes", &appServices.CSINodeService)
 	if appServices.AccessService != nil {
+		appServices.AccessService.Security = authService.GetSecurityService()
+		if cfg.GetStorageType() == "database" {
+			appServices.AccessService.Projects = &service.ProjectService{DB: database.DB, Client: k8sManager.GetClientByID}
+		}
 		k8s.SetClusterAccessChecker(func(c *gin.Context, clusterID, namespace string) bool {
-			return appServices.AccessService.DecisionFromContext(c).AllowsNamespace(clusterID, namespace)
+			return appServices.AccessService.DecisionFromContext(c).AllowsRequest(c, clusterID, namespace)
 		})
 	}
 	return appServices
@@ -117,12 +132,26 @@ func InitializeHandlers(router *gin.RouterGroup, services *service.AppServices, 
 
 	// --- 2. Register admin routes ---
 	adminGroup := router.Group("/admin")
+	if services.OIDC != nil {
+		h := handlers.OIDCHandler{Service: services.OIDC, RevokeToken: os.Getenv("CILIKUBE_OIDC_REVOKE_TOKEN")}
+		router.GET("/auth/oidc/info", h.Info)
+		router.POST("/auth/oidc/start", h.Start)
+		router.POST("/auth/oidc/callback", h.Callback)
+		router.POST("/auth/oidc/revoke", h.Revoke)
+		oidcAdmin := adminGroup.Group("/oidc", auth.AdminRequiredMiddleware())
+		oidcAdmin.GET("", h.Settings)
+		oidcAdmin.PUT("", h.Replace)
+		oidcAdmin.POST("/discover", h.Check)
+	}
 	routes.RegisterUserManagementRoutes(adminGroup, services.AuthService, services.RoleService)
 	routes.RegisterRoleManagementRoutes(adminGroup, services.RoleService)
 	if services.NavPolicyService != nil {
 		routes.RegisterNavPolicyRoutes(router, adminGroup, services.NavPolicyService, services.RoleService)
 	}
 	routes.RegisterSystemSettingsRoutes(router, cfg)
+	if services.Availability != nil {
+		adminGroup.GET("/availability", auth.AdminRequiredMiddleware(), handlers.Availability(services.Availability))
+	}
 	routes.RegisterAIRoutes(router, cfg, k8sManager, services.PrometheusService)
 	routes.RegisterClusterRoutes(router, handlers.NewClusterHandler(services.ClusterService, services.AccessService))
 	if services.EnvironmentService != nil && services.AccessService != nil {
@@ -133,15 +162,19 @@ func InitializeHandlers(router *gin.RouterGroup, services *service.AppServices, 
 	}
 	if services.AccessService != nil {
 		routes.RegisterAccessRoutes(router, adminGroup, handlers.NewAccessHandler(services.AccessService))
+		routes.RegisterProjects(router, adminGroup, handlers.ProjectHandler{Service: services.AccessService.Projects})
 	}
 	routes.RegisterInstallerRoutes(router, handlers.NewInstallerHandler(services.InstallerService))
+	if services.ProvisionService != nil {
+		routes.RegisterProvisionRoutes(router, handlers.NewProvisionHandler(services.ProvisionService))
+	}
 	routes.KubernetesProxyRoutes(router, handlers.NewProxyHandler(k8sManager))
 
 	// --- Register summary routes ---
 	routes.RegisterSummaryRoutes(router, handlers.NewSummaryHandler(services.SummaryService, k8sManager))
 
 	// --- Register event routes ---
-	routes.RegisterEventRoutes(router, handlers.NewEventHandler(services.EventService))
+	routes.RegisterEventRoutes(router, handlers.NewEventHandler(k8sManager))
 
 	// --- Register CRD routes ---
 	routes.SetupCRDRoutes(router, handlers.NewCRDHandler(services.CRDService, k8sManager))
@@ -149,13 +182,46 @@ func InitializeHandlers(router *gin.RouterGroup, services *service.AppServices, 
 	// --- Register monitoring / prometheus / informer routes ---
 	routes.RegisterMonitoringRoutes(router, services.MonitoringService, services.PrometheusService, k8sManager)
 
+	insights := handlers.Insights{Manager: k8sManager, Prom: services.PrometheusService}
+	if cfg != nil {
+		insights.Costs = cfg.OpenCost
+		insights.AddonRanges = cfg.AddonRanges
+		insights.History = service.NewLogHistory(cfg.Loki, os.Getenv("CILIKUBE_LOKI_TOKENS"))
+	}
+	router.GET("/monitoring/inspection", insights.Inspection)
+	router.GET("/monitoring/efficiency", insights.Efficiency)
+	router.GET("/gitops/applications", insights.GitOps)
+	router.GET("/compliance/reports", insights.Compliance)
+	router.POST("/logs/history", insights.LogHistory)
+	router.GET("/topology/service", insights.Network)
+	recovery := handlers.RecoveryHandler{Manager: k8sManager, DB: database.DB, Velero: os.Getenv("CILIKUBE_VELERO_NAMESPACE")}
+	router.GET("/storage/recovery/:namespace", recovery.Report)
+	drills := router.Group("/storage/recovery/:namespace", auth.AdminRequiredMiddleware())
+	drills.POST("/_preview", recovery.Preview)
+	drills.POST("", recovery.Confirm)
+	drills.POST("/:id/verify", recovery.Verify)
+	drills.GET("/:id/evidence", recovery.Evidence)
+	storage := handlers.NewClaimHandler(k8sManager, services.PermissionService)
+	if cfg != nil && cfg.HighAvailability {
+		storage.Shared = database.DB
+	}
+	router.GET("/storage/claims/:namespace/:name", storage.Diagnose)
+	router.POST("/storage/claims/:namespace/:name/snapshots/_preview", storage.Preview)
+	router.POST("/storage/claims/:namespace/:name/snapshots", storage.Create)
+
 	// --- Topology (Radar-style resource + traffic graph) ---
 	if services.TopologyService != nil {
 		routes.RegisterTopologyRoutes(router, handlers.NewTopologyHandler(services.TopologyService, k8sManager))
+		routes.RegisterBackupRoutes(router, handlers.NewBackupHandler(service.NewBackupService(), k8sManager))
 	}
 
-	pluginHandler := handlers.NewPluginHandler("plugins")
-	router.GET("/plugins", pluginHandler.List)
+	if services.Plugins != nil {
+		pluginHandler := handlers.PluginHandler{Service: services.Plugins}
+		router.GET("/plugins", pluginHandler.List)
+		router.GET("/plugins/:id/entry", pluginHandler.Entry)
+		adminGroup.GET("/plugins", auth.AdminRequiredMiddleware(), pluginHandler.Catalog)
+		adminGroup.PUT("/plugins/:id", auth.AdminRequiredMiddleware(), pluginHandler.Set)
+	}
 
 	// --- Timeline (status samples + events) ---
 	if services.TimelineService != nil {
@@ -168,6 +234,10 @@ func InitializeHandlers(router *gin.RouterGroup, services *service.AppServices, 
 		auditGroup := router.Group("/audit")
 		auditGroup.Use(auth.AdminRequiredMiddleware())
 		{
+			if services.AuditService.Maintenance != nil {
+				auditGroup.GET("/maintenance", auditHandler.Maintenance)
+				auditGroup.POST("/deliveries/:id/retry", auditHandler.RetryDelivery)
+			}
 			auditGroup.GET("/logs", auditHandler.GetAuditLogs)
 			auditGroup.GET("/report", auditHandler.GetAuditReport)
 			auditGroup.GET("/metrics", auditHandler.GetSecurityMetrics)
@@ -237,6 +307,7 @@ func InitializeHandlers(router *gin.RouterGroup, services *service.AppServices, 
 	{
 		nodesRoutes.GET("", nodesHandler.List)
 		nodesRoutes.POST("", nodesHandler.Create)
+		nodesRoutes.POST("/_preview", nodesHandler.Preview)
 		// Add metrics route for all nodes
 		nodesRoutes.GET("/metrics", nodeMetricsHandler.GetAllNodesMetrics)
 		// Operations for individual nodes
@@ -244,7 +315,9 @@ func InitializeHandlers(router *gin.RouterGroup, services *service.AppServices, 
 		{
 			nodeMemberRoutes.GET("", nodesHandler.Get)
 			nodeMemberRoutes.PUT("", nodesHandler.Update)
+			nodeMemberRoutes.PUT("/_preview", nodesHandler.Preview)
 			nodeMemberRoutes.DELETE("", nodesHandler.Delete)
+			nodeMemberRoutes.DELETE("/_if-current", nodesHandler.DeleteIfCurrent)
 			nodeMemberRoutes.GET("/watch", nodesHandler.Watch)
 			nodeMemberRoutes.GET("/shell", nodeShellHandler.Shell)
 			// Register metrics sub-routes for individual node
@@ -262,9 +335,12 @@ func InitializeHandlers(router *gin.RouterGroup, services *service.AppServices, 
 	{
 		pvRoutes.GET("", pvHandler.List)
 		pvRoutes.POST("", pvHandler.Create)
+		pvRoutes.POST("/_preview", pvHandler.Preview)
 		pvRoutes.GET("/:name", pvHandler.Get)
 		pvRoutes.PUT("/:name", pvHandler.Update)
+		pvRoutes.PUT("/:name/_preview", pvHandler.Preview)
 		pvRoutes.DELETE("/:name", pvHandler.Delete)
+		pvRoutes.DELETE("/:name/_if-current", pvHandler.DeleteIfCurrent)
 		pvRoutes.GET("/:name/watch", pvHandler.Watch)
 	}
 
@@ -320,8 +396,10 @@ func InitializeHandlers(router *gin.RouterGroup, services *service.AppServices, 
 		helmRoutes.GET("/releases", helmHandler.ListReleases)
 		helmRoutes.GET("/releases/:namespace/:name", helmHandler.GetRelease)
 		helmRoutes.POST("/releases", helmHandler.InstallRelease)
-		helmRoutes.PUT("/releases/:namespace/:name", helmHandler.UpgradeRelease)
-		helmRoutes.POST("/releases/:namespace/:name/rollback", helmHandler.RollbackRelease)
+		helmRoutes.PUT("/releases/:namespace/:name", helmHandler.ChangeRelease(false, false))
+		helmRoutes.PUT("/releases/:namespace/:name/_preview", helmHandler.ChangeRelease(false, true))
+		helmRoutes.POST("/releases/:namespace/:name/rollback", helmHandler.ChangeRelease(true, false))
+		helmRoutes.POST("/releases/:namespace/:name/rollback/_preview", helmHandler.ChangeRelease(true, true))
 		helmRoutes.DELETE("/releases/:namespace/:name", helmHandler.UninstallRelease)
 
 		// Catalog: repository and chart metadata is host-level, so these need no
@@ -341,17 +419,23 @@ func InitializeHandlers(router *gin.RouterGroup, services *service.AppServices, 
 	{
 		namespacesRoutes.GET("", namespacesHandler.List)
 		namespacesRoutes.POST("", namespacesHandler.Create)
+		namespacesRoutes.POST("/_preview", namespacesHandler.Preview)
 
 		// Operations for individual Namespace
 		nsMemberRoutes := namespacesRoutes.Group(":namespace")
 		{
 			nsMemberRoutes.GET("", namespacesHandler.Get)
 			nsMemberRoutes.PUT("", namespacesHandler.Update)
+			nsMemberRoutes.PUT("/_preview", namespacesHandler.Preview)
 			nsMemberRoutes.DELETE("", namespacesHandler.Delete)
 
 			// Nested resources
 			registerResourceInNamespace(nsMemberRoutes, "pods", podsHandler)
 			registerResourceInNamespace(nsMemberRoutes, "deployments", deploymentsHandler)
+			releases := handlers.NewReleaseHandler(k8sManager)
+			nsMemberRoutes.GET("/deployments/:name/_history", releases.History)
+			nsMemberRoutes.PUT("/deployments/:name/_rollback/_preview", releases.Preview)
+			nsMemberRoutes.PUT("/deployments/:name/_rollback", releases.Rollback)
 			registerResourceInNamespace(nsMemberRoutes, "services", servicesHandler)
 			registerResourceInNamespace(nsMemberRoutes, "daemonsets", daemonsetsHandler)
 			registerResourceInNamespace(nsMemberRoutes, "ingresses", ingressesHandler)
@@ -361,6 +445,8 @@ func InitializeHandlers(router *gin.RouterGroup, services *service.AppServices, 
 			registerResourceInNamespace(nsMemberRoutes, "statefulsets", statefulsetsHandler)
 			registerResourceInNamespace(nsMemberRoutes, "jobs", jobsHandler)
 			registerResourceInNamespace(nsMemberRoutes, "cronjobs", cronJobsHandler)
+			nsMemberRoutes.PUT("/cronjobs/:name/_run/_preview", handlers.RunCronJob(k8sManager, true))
+			nsMemberRoutes.PUT("/cronjobs/:name/_run", handlers.RunCronJob(k8sManager, false))
 			registerResourceInNamespace(nsMemberRoutes, "networkpolicies", networkPoliciesHandler)
 			registerResourceInNamespace(nsMemberRoutes, "gateways", gatewaysHandler)
 			registerResourceInNamespace(nsMemberRoutes, "httproutes", httpRoutesHandler)
@@ -403,9 +489,12 @@ func registerClusterScopedResource[T runtime.Object](router *gin.RouterGroup, re
 	{
 		routes.GET("", handler.List)
 		routes.POST("", handler.Create)
+		routes.POST("/_preview", handler.Preview)
 		routes.GET("/:name", handler.Get)
 		routes.PUT("/:name", handler.Update)
+		routes.PUT("/:name/_preview", handler.Preview)
 		routes.DELETE("/:name", handler.Delete)
+		routes.DELETE("/:name/_if-current", handler.DeleteIfCurrent)
 		routes.GET("/:name/watch", handler.Watch)
 	}
 }
@@ -427,24 +516,27 @@ func registerResourceInNamespace[T runtime.Object](nsRouter *gin.RouterGroup, re
 	{
 		resourceRoutes.GET("", handler.List)
 		resourceRoutes.POST("", handler.Create)
+		resourceRoutes.POST("/_preview", handler.Preview)
 
 		memberRoutes := resourceRoutes.Group("/:name")
 		{
 			memberRoutes.GET("", handler.Get)
 			memberRoutes.PUT("", handler.Update)
+			memberRoutes.PUT("/_preview", handler.Preview)
 			memberRoutes.PATCH("", handler.Patch)
 			memberRoutes.DELETE("", handler.Delete)
+			memberRoutes.DELETE("/_if-current", handler.DeleteIfCurrent)
 			memberRoutes.GET("/watch", handler.Watch)
 		}
 	}
 }
 
 // SetupRouter sets up and returns Gin engine
-func SetupRouter(cfg *configs.Config, services *service.AppServices, k8sManager *k8s.ClusterManager, e *casbin.Enforcer) *gin.Engine {
+func SetupRouter(cfg *configs.Config, services *service.AppServices, k8sManager *k8s.ClusterManager, e casbin.IEnforcer) *gin.Engine {
 	router := gin.New()
 	// Trust local reverse proxies so c.ClientIP() uses X-Forwarded-For / X-Real-IP
 	_ = router.SetTrustedProxies([]string{"127.0.0.1", "::1"})
-	router.Use(gin.Recovery(), gin.Logger())
+	router.Use(accessLog(gin.DefaultWriter), recoverRequest(gin.DefaultErrorWriter))
 	router.Use(metrics.PromMiddleware())
 
 	// Enable session validation for JWT middleware so logout can revoke access
@@ -474,11 +566,17 @@ func SetupRouter(cfg *configs.Config, services *service.AppServices, k8sManager 
 
 	// Public operational endpoints
 	router.GET("/health", handlers.HealthCheck)
-	router.GET("/ready", handlers.ReadinessCheck)
-	router.GET("/plugin-assets/:id/*filepath", handlers.NewPluginHandler("plugins").Asset)
+	ping := database.PingContext
+	if cfg.HighAvailability {
+		ping = services.Availability.Sync
+	}
+	router.GET("/ready", handlers.ReadinessCheck(cfg.Database.Enabled, ping))
+	// Retired public filesystem endpoints must not fall through to the SPA.
+	router.GET("/plugin-assets/*filepath", func(c *gin.Context) { c.Status(404) })
 	router.GET("/live", handlers.LivenessCheck)
 	router.GET("/metrics", metrics.PromHandler())
 	router.GET("/version", handlers.GetVersion)
+	router.GET("/api/v1/system/version", handlers.GetVersion)
 	// Public: credentials only when CILIKUBE_SHOWCASE=1 (empty otherwise).
 	router.GET("/api/v1/showcase/info", handlers.GetShowcaseInfo)
 
@@ -486,6 +584,17 @@ func SetupRouter(cfg *configs.Config, services *service.AppServices, k8sManager 
 	router.Static("/uploads", "./uploads")
 
 	apiV1 := router.Group("/api/v1")
+	if cfg.HighAvailability {
+		apiV1.Use(handlers.RequireSynchronized(services.Availability))
+	}
+	// Authentication responses may carry credentials or an enrollment secret.
+	// Set the header before checking permissions so errors are not cached either.
+	apiV1.Use(func(c *gin.Context) {
+		if strings.HasPrefix(c.FullPath(), "/api/v1/auth/") || strings.HasPrefix(c.FullPath(), "/api/v1/audit/") || strings.HasPrefix(c.FullPath(), "/api/v1/profile") {
+			c.Header("Cache-Control", "no-store")
+		}
+		c.Next()
+	})
 	// Require JWT for all API routes except public auth endpoints
 	apiV1.Use(auth.JWTAuthUnless(
 		"/api/v1/auth/login",
@@ -493,9 +602,13 @@ func SetupRouter(cfg *configs.Config, services *service.AppServices, k8sManager 
 		"/api/v1/auth/mfa/verify",
 		"/api/v1/auth/passkey/login/",
 		"/api/v1/auth/oauth/",
+		"/api/v1/auth/oidc/",
 		"/api/v1/system/healthz",
 		"/api/v1/showcase/info",
 	))
+	if k8s.IsShowcase() {
+		apiV1.Use(readOnlyShowcaseAccounts)
+	}
 	// Default-password users may only change password / read profile / logout until fixed.
 	apiV1.Use(auth.RequirePasswordChangedUnless(
 		"/api/v1/auth/change-password",
@@ -507,18 +620,37 @@ func SetupRouter(cfg *configs.Config, services *service.AppServices, k8sManager 
 	// Enforce Casbin policies when available
 	if e != nil {
 		apiV1.Use(auth.NewCasbinBuilder().
+			// Authenticated accounts may manage their own credentials even when
+			// a custom role grants no cluster permissions. JWT and password
+			// rotation guards above still apply to each self-service route.
+			IgnorePath("/api/v1/me/access").
+			IgnorePath("/api/v1/me/projects/*").
+			IgnorePath("/api/v1/auth/change-password").
+			IgnorePath("/api/v1/auth/logout").
+			IgnorePath("/api/v1/auth/refresh").
+			IgnorePath("/api/v1/auth/profile").
+			IgnorePath("/api/v1/profile").
+			IgnorePath("/api/v1/profile/password").
+			IgnorePath("/api/v1/auth/mfa/setup").
+			IgnorePath("/api/v1/auth/mfa/enable").
+			IgnorePath("/api/v1/auth/mfa/disable").
+			IgnorePath("/api/v1/auth/passkeys/*").
+			IgnorePath("/api/v1/auth/passkey/register/*").
 			IgnorePath("/api/v1/auth/login").
 			IgnorePath("/api/v1/auth/register").
 			IgnorePath("/api/v1/auth/mfa/verify").
 			IgnorePath("/api/v1/auth/passkey/login/*").
 			IgnorePath("/api/v1/auth/oauth/*").
+			IgnorePath("/api/v1/auth/oidc/*").
 			IgnorePath("/api/v1/system/healthz").
 			IgnorePath("/api/v1/showcase/info").
 			CasbinMiddleware(e))
 	}
-	{
-		InitializeHandlers(apiV1, services, k8sManager, cfg)
+	if services.AccessService != nil {
+		apiV1.Use(aggregateScope(services.AccessService, k8sManager), namespaceGuard(services.AccessService, k8sManager))
 	}
+	apiV1.Use(handlers.ResourceReads(cfg.Server.EncryptionKey, services.AccessService))
+	InitializeHandlers(apiV1, services, k8sManager, cfg)
 
 	// Desktop (and optional self-hosted) SPA: serve after API routes.
 	RegisterDesktopStatic(router, cfg.Server.WebRoot)

@@ -1,14 +1,25 @@
-import { useEffect, useState } from 'react'
-import { formatAbsoluteTime, formatAge, formatCreatedAt, parseResourceTime } from '@/lib/time'
+import { useSyncExternalStore } from 'react'
+import { formatAbsoluteTime, formatAge, formatCreatedAt } from '@/lib/time'
 import { cn } from '@/lib/utils'
 
-function useNow(intervalMs = 30_000) {
-  const [now, setNow] = useState(() => Date.now())
-  useEffect(() => {
-    const id = window.setInterval(() => setNow(Date.now()), intervalMs)
-    return () => window.clearInterval(id)
-  }, [intervalMs])
-  return now
+// One clock for the whole table. React only re-renders a cell when its
+// formatted age actually changes, e.g. once an hour for "12h".
+const listeners = new Set<() => void>()
+let observedAt = Date.now()
+let timer: number
+function subscribe(listener: () => void) {
+  if (listeners.size === 0) {
+    observedAt = Date.now()
+    timer = window.setInterval(() => {
+      observedAt = Date.now()
+      for (const update of listeners) update()
+    }, 30_000)
+  }
+  listeners.add(listener)
+  return () => {
+    listeners.delete(listener)
+    if (listeners.size === 0) window.clearInterval(timer)
+  }
 }
 
 /** Relative age — k9s/kubectl style (14h, 3d). */
@@ -19,10 +30,9 @@ export function AgeCell({
   value: unknown
   className?: string
 }) {
-  const now = useNow()
-  const age = formatAge(value, now)
+  const age = useSyncExternalStore(subscribe, () => formatAge(value, observedAt))
   const abs = formatAbsoluteTime(value)
-  const missing = age === '-' || parseResourceTime(value) == null
+  const missing = age === '-'
 
   return (
     <span

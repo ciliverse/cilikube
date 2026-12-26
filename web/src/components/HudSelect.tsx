@@ -11,7 +11,8 @@ import {
   type ReactNode,
 } from 'react'
 import { createPortal } from 'react-dom'
-import { ChevronDown } from 'lucide-react'
+import { useTranslation } from 'react-i18next'
+import { Check, ChevronDown } from 'lucide-react'
 import { cn } from '@/lib/utils'
 
 export type HudSelectOption = {
@@ -55,13 +56,15 @@ export function HudSelect({
   onChange,
   options,
   className,
-  placeholder = 'Select…',
+  placeholder: placeholderText,
   disabled,
   searchableWhen = 8,
   leading,
   menuMinWidth = 140,
   'aria-label': ariaLabel,
 }: Props) {
+  const { t } = useTranslation()
+  const placeholder = placeholderText ?? t('common.selectOption')
   const listId = useId()
   const rootRef = useRef<HTMLDivElement>(null)
   const triggerRef = useRef<HTMLButtonElement>(null)
@@ -179,10 +182,15 @@ export function HudSelect({
   const pick = (v: string) => {
     onChange(v)
     close()
+    triggerRef.current?.focus({ preventScroll: true })
   }
 
   const onTriggerKey = (e: KeyboardEvent) => {
     if (disabled) return
+    if (open) {
+      onListKey(e)
+      return
+    }
     if (e.key === 'ArrowDown' || e.key === 'Enter' || e.key === ' ') {
       e.preventDefault()
       setOpen(true)
@@ -190,6 +198,7 @@ export function HudSelect({
   }
 
   const onListKey = (e: KeyboardEvent) => {
+    if (e.nativeEvent.isComposing) return
     if (e.key === 'ArrowDown') {
       e.preventDefault()
       setHighlight((h) => {
@@ -210,7 +219,7 @@ export function HudSelect({
         }
         return h
       })
-    } else if (e.key === 'Enter') {
+    } else if (e.key === 'Enter' || (e.key === ' ' && e.currentTarget === triggerRef.current)) {
       e.preventDefault()
       const opt = filtered[highlight]
       if (opt && !opt.disabled) pick(opt.value)
@@ -249,8 +258,8 @@ export function HudSelect({
                   className="hud-field w-full px-2 py-1.5 text-xs"
                   value={query}
                   onChange={(e) => setQuery(e.target.value)}
-                  placeholder="Filter…"
-                  onKeyDown={onListKey}
+                  aria-label={t('common.search')}
+                  placeholder={t('common.search') + '…'}
                 />
               </div>
             ) : null}
@@ -271,10 +280,10 @@ export function HudSelect({
                       aria-selected={active}
                       disabled={opt.disabled}
                       className={cn(
-                        'flex w-full items-center px-3 py-1.5 text-left font-mono text-[12px] transition',
+                        'flex w-full items-center gap-2 px-3 py-2.5 text-left text-[13px] transition sm:py-2',
                         opt.disabled && 'cursor-not-allowed opacity-40',
-                        active && 'bg-cyan/20 text-cyan',
-                        !active && hi && 'bg-cyan/10 text-text',
+                        active && 'bg-cyan/10 font-medium text-cyan',
+                        !active && hi && 'bg-mist text-text',
                         !active && !hi && 'text-text hover:bg-mist',
                       )}
                       onMouseEnter={() => setHighlight(idx)}
@@ -282,12 +291,13 @@ export function HudSelect({
                         if (!opt.disabled) pick(opt.value)
                       }}
                     >
-                      <span className="truncate">{opt.label}</span>
+                      <span className="min-w-0 flex-1 truncate">{opt.label}</span>
+                      {active && <Check className="h-4 w-4 shrink-0" />}
                     </button>
                   )
                 })
               ) : (
-                <div className="px-3 py-2 text-xs text-text-dim">No matches</div>
+                <div className="px-3 py-2 text-xs text-text-dim">{t('common.noOptions')}</div>
               )}
             </div>
           </div>,

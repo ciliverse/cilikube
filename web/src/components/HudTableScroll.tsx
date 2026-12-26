@@ -1,4 +1,4 @@
-import type { ReactNode, TableHTMLAttributes } from 'react'
+import type { ComponentPropsWithRef, ReactNode } from 'react'
 import { Card } from '@/components/ui'
 import { cn } from '@/lib/utils'
 
@@ -100,7 +100,7 @@ export function HudTable({
   wide,
   children,
   ...rest
-}: TableHTMLAttributes<HTMLTableElement> & { pinFirst?: boolean; wide?: boolean }) {
+}: ComponentPropsWithRef<'table'> & { pinFirst?: boolean; wide?: boolean }) {
   const enableWide = wide || pinFirst
   return (
     <table

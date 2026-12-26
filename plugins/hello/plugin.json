@@ -4,5 +4,10 @@
   "title": "Hello plugin",
   "titleZh": "示例插件",
   "entry": "index.html",
+  "version": "1.1.0",
+  "minVersion": "1.8.0",
+  "maxVersionExclusive": "2.0.0",
+  "minRole": "viewer",
+  "permissions": ["context:cluster", "context:resource", "script:inline"],
   "resources": ["pods"]
 }

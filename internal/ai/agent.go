@@ -28,16 +28,36 @@ func ProcessChat(ctx context.Context, cfg *configs.Config, client *k8s.Client, p
 		send(SSEEvent{Event: "error", Data: map[string]string{"message": "AI or cluster unavailable"}})
 		return
 	}
-	if len(req.Messages) == 0 {
+	if req == nil || len(req.Messages) == 0 {
 		send(SSEEvent{Event: "error", Data: map[string]string{"message": "No messages"}})
 		return
 	}
-	if req != nil {
-		req.Language = normalizeLang(req.Language)
-	}
+	req.Language = normalizeLang(req.Language)
 	provider := strings.ToLower(cfg.AI.Provider)
 	if provider == "" {
 		provider = "mock"
+	}
+	if req.Investigate != nil {
+		if client.Clientset == nil || req.ClusterID == "" || !req.Investigate.valid(req.Namespace) {
+			send(SSEEvent{Event: "error", Data: map[string]string{"message": "Invalid investigation target"}})
+			return
+		}
+		report := investigate(ctx, client.Clientset, req)
+		if ctx.Err() != nil {
+			return
+		}
+		send(SSEEvent{Event: "investigation", Data: report})
+		summary := report.summary(isZh(req.Language))
+		if provider == "openai" && report.Version != "" {
+			if advice, err := investigationAdvice(ctx, cfg, req, report); err == nil {
+				summary += "\n" + advice
+			} else {
+				summary += "\n" + local(isZh(req.Language), "未取得可引用的模型建议，请按采集结果逐项核实。", "No cited model suggestion available. Check the observations below.")
+			}
+		}
+		send(SSEEvent{Event: "message", Data: map[string]string{"content": summary}})
+		send(SSEEvent{Event: "done", Data: map[string]string{}})
+		return
 	}
 	switch provider {
 	case "mock":

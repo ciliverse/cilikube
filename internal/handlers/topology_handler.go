@@ -59,7 +59,8 @@ func (h *TopologyHandler) GetTraffic(c *gin.Context) {
 		return
 	}
 	ns := strings.TrimSpace(c.Query("namespace"))
-	traffic, err := h.service.BuildTraffic(c.Request.Context(), client.Clientset, ns)
+	source := h.service.ForCluster(k8s.RequestClusterID(c, h.clusterManager), h.clusterManager)
+	traffic, err := source.BuildTraffic(c.Request.Context(), client.Clientset, ns)
 	if err != nil {
 		utils.ApiError(c, http.StatusBadRequest, err.Error(), "")
 		return

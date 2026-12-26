@@ -1,6 +1,7 @@
 package store
 
 import (
+	"errors"
 	"fmt"
 	"time"
 
@@ -43,7 +44,8 @@ func NewDatabaseStore(config *configs.Config) (Store, error) {
 
 // DatabaseStore implements Store interface using GORM
 type DatabaseStore struct {
-	db *gorm.DB
+	auditDestination string
+	db               *gorm.DB
 }
 
 // Initialize implements Store interface for database
@@ -54,17 +56,43 @@ func (s *DatabaseStore) Initialize() error {
 		&User{},
 		&Role{},
 		&UserRole{},
+		&PluginSetting{},
+		&OIDCPolicy{}, &OIDCRule{}, &OIDCIdentity{}, &OIDCBarrier{},
 		&OAuthProvider{},
 		&AuditLog{},
+		&AuditDelivery{},
+		&Confirmation{},
+		&JobLease{}, &Replica{}, &ControlRevision{}, &AuthChallenge{},
+		&VolumeOperation{},
 		&LoginAttempt{},
 		&UserSession{},
 		&TimelineStatusSample{},
 		&Environment{},
 		&AccessGrant{},
+		&ScopeLock{}, &Team{}, &TeamMember{}, &Project{}, &ProjectMember{}, &ProjectNamespace{},
 		&RoleNavPolicy{},
 		&WebAuthnCredential{},
+		&ProvisionHost{},
+		&ProvisionPlan{},
+		&ProvisionStep{},
+		&ProvisionBackup{},
+		&ProvisionSchedule{},
+		&UpgradeRollout{},
+		&RolloutEvent{},
 	); err != nil {
 		return fmt.Errorf("failed to migrate database: %w", err)
+	}
+
+	// Older SQLite installations used zero for an unknown granting user.
+	// Preserve every membership and any actual attribution, including a
+	// valid id-zero user. A missing grantor is represented by SQL NULL.
+	if err := s.db.Model(&UserRole{}).Where("assigned_by = 0 AND NOT EXISTS (SELECT 1 FROM users WHERE id = 0)").
+		UpdateColumn("assigned_by", nil).Error; err != nil {
+		return fmt.Errorf("normalize legacy system role grants: %w", err)
+	}
+
+	if err := s.ensureAuditIndex(); err != nil {
+		return fmt.Errorf("failed to create audit time index: %w", err)
 	}
 
 	// Create default roles if they don't exist
@@ -73,7 +101,7 @@ func (s *DatabaseStore) Initialize() error {
 	}
 
 	// Create default admin user if it doesn't exist
-	if err := s.createDefaultAdminUser(); err != nil {
+	if err := s.db.Transaction(func(tx *gorm.DB) error { return (&DatabaseStore{db: tx}).createDefaultAdminUser() }); err != nil {
 		return fmt.Errorf("failed to create default admin user: %w", err)
 	}
 
@@ -138,6 +166,9 @@ func (s *DatabaseStore) createDefaultAdminUser() error {
 		return nil // Admin user already exists
 	}
 
+	if !errors.Is(result.Error, gorm.ErrRecordNotFound) {
+		return result.Error
+	}
 	// Create admin user
 	adminUser := &User{
 		Username:           "admin",
@@ -205,15 +236,42 @@ func (s *DatabaseStore) GetAllClusters() ([]Cluster, error) {
 }
 
 func (s *DatabaseStore) UpdateCluster(cluster *Cluster) error {
-	return s.db.Save(cluster).Error
+	q := s.db.Model(&Cluster{}).Where("id = ? AND updated_at = ?", cluster.ID, cluster.UpdatedAt).Select("*").Omit("Version", "CreatedAt").Updates(cluster)
+	if q.Error == nil && q.RowsAffected != 1 {
+		return errors.New("cluster changed; refresh and retry")
+	}
+	return q.Error
+}
+
+func (s *DatabaseStore) UpdateClusterVersion(id, version string, observed time.Time) error {
+	return s.db.Model(&Cluster{}).Where("id = ? AND updated_at = ? AND (version IS NULL OR version <> ?)", id, observed, version).UpdateColumn("version", version).Error
+}
+
+var ErrClusterInUse = errors.New("cluster still has project namespaces")
+
+func (s *DatabaseStore) deleteCluster(match string, key string) error {
+	return s.db.Transaction(func(tx *gorm.DB) error {
+		var cluster Cluster
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id").Where(match, key).First(&cluster).Error; err != nil {
+			return err
+		}
+		var n int64
+		if err := tx.Model(&ProjectNamespace{}).Where("cluster_id=?", cluster.ID).Count(&n).Error; err != nil {
+			return err
+		}
+		if n != 0 {
+			return ErrClusterInUse
+		}
+		return tx.Where("id = ?", cluster.ID).Delete(&Cluster{}).Error
+	})
 }
 
 func (s *DatabaseStore) DeleteClusterByName(name string) error {
-	return s.db.Where("name = ?", name).Delete(&Cluster{}).Error
+	return s.deleteCluster("name = ?", name)
 }
 
 func (s *DatabaseStore) DeleteClusterByID(id string) error {
-	return s.db.Where("id = ?", id).Delete(&Cluster{}).Error
+	return s.deleteCluster("id = ?", id)
 }
 
 // === DatabaseStore User Methods ===
@@ -240,8 +298,76 @@ func (s *DatabaseStore) GetUserByEmail(email string) (*User, error) {
 	return &user, err
 }
 
+// Save can insert a deleted account or overwrite security settings read
+// before a concurrent password change or enrollment. Use a conditional update
+// and leave independently maintained login and TOTP columns alone.
 func (s *DatabaseStore) UpdateUser(user *User) error {
-	return s.db.Save(user).Error
+	next := *user
+	result := s.db.Model(&next).
+		Where("id = ? AND updated_at = ?", user.ID, user.UpdatedAt).
+		Select("*").Omit("ID", "CreatedAt", "LastLoginAt", "TOTPEnabled", "TOTPSecret", "AuthSource").Updates(&next)
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected == 0 {
+		return fmt.Errorf("account changed, refresh before updating")
+	}
+	user.UpdatedAt = next.UpdatedAt
+	return nil
+}
+
+// A successful login must not save an old password, role, MFA setting or
+// enabled status over a concurrent account update.
+func (s *DatabaseStore) UpdateLoginTime(id uint, at time.Time) error {
+	result := s.db.Model(&User{}).Where("id = ? AND is_active = ?", id, true).UpdateColumn("last_login", at)
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected == 0 {
+		return gorm.ErrRecordNotFound
+	}
+	return nil
+}
+
+// Enrollment and rotation only update the verified account version.
+func (s *DatabaseStore) UpdateTOTP(user *User) error {
+	next := *user
+	result := s.db.Model(&next).
+		Where("id = ? AND is_active = ? AND updated_at = ?", user.ID, true, user.UpdatedAt).
+		Select("TOTPEnabled", "TOTPSecret", "UpdatedAt").Updates(&next)
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected == 0 {
+		return fmt.Errorf("account changed, refresh before updating authenticator")
+	}
+	user.UpdatedAt = next.UpdatedAt
+	return nil
+}
+
+func (s *DatabaseStore) ChangePasswordAndRevokeSessions(user *User) (int64, error) {
+	next := *user
+	next.MustChangePassword = false
+	var revoked int64
+	err := s.db.Transaction(func(tx *gorm.DB) error {
+		result := tx.Model(&next).
+			Where("id = ? AND is_active = ? AND updated_at = ?", user.ID, true, user.UpdatedAt).
+			Select("PasswordHash", "MustChangePassword", "UpdatedAt").Updates(&next)
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected != 1 {
+			return fmt.Errorf("account changed, refresh before updating password")
+		}
+		result = tx.Where("user_id = ?", user.ID).Delete(&UserSession{})
+		revoked = result.RowsAffected
+		return result.Error
+	})
+	if err != nil {
+		return 0, err
+	}
+	user.MustChangePassword, user.UpdatedAt = false, next.UpdatedAt
+	return revoked, nil
 }
 
 func (s *DatabaseStore) DeleteUser(id uint) error {
@@ -285,7 +411,22 @@ func (s *DatabaseStore) UpdateRole(role *Role) error {
 }
 
 func (s *DatabaseStore) DeleteRole(id uint) error {
-	return s.db.Delete(&Role{}, id).Error
+	// Recheck under lock. An assignment may have arrived since the
+	// administrator opened the delete dialog or the service checked users.
+	return s.db.Transaction(func(tx *gorm.DB) error {
+		var role Role
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&role, id).Error; err != nil {
+			return err
+		}
+		var count int64
+		if err := tx.Model(&UserRole{}).Where("role_id = ?", id).Count(&count).Error; err != nil {
+			return err
+		}
+		if role.IsSystem || count != 0 {
+			return ErrRoleConflict
+		}
+		return tx.Delete(&role).Error
+	})
 }
 
 func (s *DatabaseStore) ListRoles() ([]*Role, error) {
@@ -375,10 +516,6 @@ func (s *DatabaseStore) ListUserOAuthProviders(userID uint) ([]*OAuthProvider, e
 
 // === DatabaseStore AuditLog Methods ===
 
-func (s *DatabaseStore) CreateAuditLog(log *AuditLog) error {
-	return s.db.Create(log).Error
-}
-
 func (s *DatabaseStore) GetAuditLogsByUserID(userID uint, offset, limit int) ([]*AuditLog, int64, error) {
 	var logs []*AuditLog
 	var total int64
@@ -391,7 +528,7 @@ func (s *DatabaseStore) GetAuditLogsByUserID(userID uint, offset, limit int) ([]
 	// Get paginated results
 	err := s.db.Where("user_id = ?", userID).
 		Offset(offset).Limit(limit).
-		Order("created_at DESC").
+		Order(auditTimeColumn(s.db) + " DESC, id DESC").
 		Find(&logs).Error
 	return logs, total, err
 }
@@ -408,7 +545,7 @@ func (s *DatabaseStore) GetAuditLogsByAction(action string, offset, limit int) (
 	// Get paginated results
 	err := s.db.Where("action = ?", action).
 		Offset(offset).Limit(limit).
-		Order("created_at DESC").
+		Order(auditTimeColumn(s.db) + " DESC, id DESC").
 		Find(&logs).Error
 	return logs, total, err
 }
@@ -424,7 +561,7 @@ func (s *DatabaseStore) ListAuditLogs(offset, limit int) ([]*AuditLog, int64, er
 
 	// Get paginated results
 	err := s.db.Offset(offset).Limit(limit).
-		Order("created_at DESC").
+		Order(auditTimeColumn(s.db) + " DESC, id DESC").
 		Find(&logs).Error
 	return logs, total, err
 }
@@ -437,14 +574,13 @@ func (s *DatabaseStore) QueryAuditLogs(q AuditLogQuery) ([]*AuditLog, int64, err
 	if q.UserID != nil {
 		db = db.Where("user_id = ?", *q.UserID)
 	}
+	db = q.filterAuditIDs(db)
 	if q.Action != "" {
 		db = db.Where("action = ?", q.Action)
 	}
-	if q.StartTime != nil {
-		db = db.Where("created_at >= ?", *q.StartTime)
-	}
-	if q.EndTime != nil {
-		db = db.Where("created_at <= ?", *q.EndTime)
+	db = q.filterAuditTime(db)
+	if q.DenialsOnly {
+		db = db.Where(auditDeniedSQL(db))
 	}
 
 	if err := db.Count(&total).Error; err != nil {
@@ -455,8 +591,11 @@ func (s *DatabaseStore) QueryAuditLogs(q AuditLogQuery) ([]*AuditLog, int64, err
 	if limit <= 0 {
 		limit = 20
 	}
+	if q.SummaryOnly {
+		db = db.Select("id, user_id, action, ip_address, created_at, " + auditDeniedSQL(db) + " AS denied")
+	}
 	err := db.Offset(q.Offset).Limit(limit).
-		Order("created_at DESC").
+		Order(auditTimeColumn(s.db) + " DESC, id DESC").
 		Find(&logs).Error
 	return logs, total, err
 }
@@ -508,7 +647,18 @@ func (s *DatabaseStore) GetUserSession(sessionID string) (*UserSession, error) {
 }
 
 func (s *DatabaseStore) UpdateUserSession(session *UserSession) error {
-	return s.db.Save(session).Error
+	// GORM Save can insert a missing row. A delayed heartbeat must never
+	// recreate a revoked session or change its owner or expiry.
+	result := s.db.Model(&UserSession{}).
+		Where("session_id = ? AND user_id = ? AND is_active = ?", session.SessionID, session.UserID, true).
+		UpdateColumn("last_seen", gorm.Expr("CASE WHEN last_seen > ? THEN last_seen ELSE ? END", session.LastSeen, session.LastSeen))
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected == 0 {
+		return gorm.ErrRecordNotFound
+	}
+	return nil
 }
 
 func (s *DatabaseStore) DeleteUserSession(sessionID string) error {
@@ -569,7 +719,12 @@ func (s *DatabaseStore) DeleteEnvironment(id string) error {
 }
 
 func (s *DatabaseStore) CreateAccessGrant(g *AccessGrant) error {
-	return s.db.Create(g).Error
+	return s.db.Transaction(func(tx *gorm.DB) error {
+		if err := RestrictUser(tx, g.UserID); err != nil {
+			return err
+		}
+		return tx.Create(g).Error
+	})
 }
 
 func (s *DatabaseStore) GetAccessGrantByID(id uint) (*AccessGrant, error) {
@@ -593,7 +748,16 @@ func (s *DatabaseStore) ListAccessGrantsByUser(userID uint) ([]AccessGrant, erro
 }
 
 func (s *DatabaseStore) DeleteAccessGrant(id uint) error {
-	return s.db.Delete(&AccessGrant{}, id).Error
+	return s.db.Transaction(func(tx *gorm.DB) error {
+		var g AccessGrant
+		if err := tx.First(&g, id).Error; err != nil {
+			return err
+		}
+		if err := RestrictUser(tx, g.UserID); err != nil {
+			return err
+		}
+		return tx.Delete(&g).Error
+	})
 }
 
 func (s *DatabaseStore) ListRoleNavPolicies() ([]RoleNavPolicy, error) {

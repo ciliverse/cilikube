@@ -16,9 +16,9 @@ type CreateClusterRequest struct {
 }
 
 type UpdateClusterRequest struct {
-	Name           string            `json:"name"`
-	Provider       string            `json:"provider"`
-	Description    string            `json:"description"`
+	Name        string `json:"name"`
+	Provider    string `json:"provider"`
+	Description string `json:"description"`
 	// Environment is a pointer so clients can clear it with "" without touching omitted updates.
 	Environment    *string           `json:"environment"`
 	Region         string            `json:"region"`
@@ -54,21 +54,26 @@ type ClusterListResponse struct {
 
 // FleetClusterCard is a lightweight per-cluster health rollup for the fleet page.
 type FleetClusterCard struct {
-	ID             string `json:"id"`
-	Name           string `json:"name"`
-	Server         string `json:"server"`
-	Version        string `json:"version"`
-	Status         string `json:"status"`
-	Source         string `json:"source"`
-	Environment    string `json:"environment"`
-	Reachable      bool   `json:"reachable"`
-	Nodes          *int   `json:"nodes,omitempty"`
-	NotReadyNodes  *int   `json:"not_ready_nodes,omitempty"`
-	Namespaces     *int   `json:"namespaces,omitempty"`
-	Pods           *int   `json:"pods,omitempty"`
-	UnhealthyPods  *int   `json:"unhealthy_pods,omitempty"`
-	WarningEvents  *int   `json:"warning_events,omitempty"`
-	Error          string `json:"error,omitempty"`
+	CollectedAt     time.Time `json:"collected_at"`
+	PodsTruncated   bool      `json:"pods_truncated,omitempty"`
+	EventsTruncated bool      `json:"events_truncated,omitempty"`
+	Partial         bool      `json:"partial,omitempty"`
+	Forbidden       bool      `json:"forbidden,omitempty"`
+	ID              string    `json:"id"`
+	Name            string    `json:"name"`
+	Server          string    `json:"server"`
+	Version         string    `json:"version"`
+	Status          string    `json:"status"`
+	Source          string    `json:"source"`
+	Environment     string    `json:"environment"`
+	Reachable       bool      `json:"reachable"`
+	Nodes           *int      `json:"nodes,omitempty"`
+	NotReadyNodes   *int      `json:"not_ready_nodes,omitempty"`
+	Namespaces      *int      `json:"namespaces,omitempty"`
+	Pods            *int      `json:"pods,omitempty"`
+	UnhealthyPods   *int      `json:"unhealthy_pods,omitempty"`
+	WarningEvents   *int      `json:"warning_events,omitempty"`
+	Error           string    `json:"error,omitempty"`
 }
 
 // FleetSummaryResponse is returned by GET /api/v1/clusters/fleet-summary.

@@ -8,23 +8,27 @@ const LEGACY_DISMISS_KEY = 'cilikube_star_cta_dismissed_until'
 
 /** Rotating support line for login brand / document-adjacent copy. */
 export function StarSupportRotator({ className }: { className?: string }) {
-  const { t, i18n } = useTranslation()
+  const { t } = useTranslation()
   const lines = useMemo(
     () => [t('cta.starLine1'), t('cta.starLine2'), t('cta.starLine3')],
-    [t, i18n.language],
+    [t],
   )
   const [idx, setIdx] = useState(0)
   const [visible, setVisible] = useState(true)
 
   useEffect(() => {
+    let transition: number | undefined
     const id = window.setInterval(() => {
       setVisible(false)
-      window.setTimeout(() => {
+      transition = window.setTimeout(() => {
         setIdx((i) => (i + 1) % lines.length)
         setVisible(true)
       }, 280)
     }, 4200)
-    return () => window.clearInterval(id)
+    return () => {
+      window.clearInterval(id)
+      window.clearTimeout(transition)
+    }
   }, [lines.length])
 
   return (

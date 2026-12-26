@@ -2,13 +2,14 @@ package handlers
 
 import (
 	"net/http"
-	"os"
+	"net/url"
 	"runtime"
 	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/ciliverse/cilikube"
 	"github.com/ciliverse/cilikube/configs"
 	"github.com/ciliverse/cilikube/pkg/k8s"
 	"github.com/ciliverse/cilikube/pkg/utils"
@@ -34,24 +35,26 @@ func (h *SystemSettingsHandler) cfg() *configs.Config {
 // GetSystemInfo gets basic system information
 func (h *SystemSettingsHandler) GetSystemInfo(c *gin.Context) {
 	cfg := h.cfg()
-	version := readVersion()
+	prom := cfg.PrometheusSnapshot()
+	version := cilikube.Version()
 	env := "production"
 	if cfg != nil && cfg.Server.Mode == "debug" {
 		env = "development"
 	}
 
 	systemInfo := gin.H{
-		"version":     version,
-		"build_time":  time.Now().UTC().Format(time.RFC3339),
-		"go_version":  runtime.Version(),
-		"environment": env,
+		"high_availability": cfg != nil && cfg.HighAvailability,
+		"version":           version,
+		"build_time":        cilikube.BuildTime,
+		"go_version":        runtime.Version(),
+		"environment":       env,
 		"features": gin.H{
-			"oauth_enabled":     cfg != nil && cfg.OAuth.GitHub.Enabled && cfg.OAuth.GitHub.ClientID != "",
-			"rbac_enabled":      cfg != nil && cfg.Database.Enabled,
-			"audit_log_enabled": cfg != nil && cfg.Security.Audit.LogAdminActions,
-			"metrics_enabled":    cfg == nil || cfg.Preferences.FeatureFlags.AdvancedMetrics,
+			"oauth_enabled":      cfg != nil && cfg.OAuth.GitHub.Enabled && cfg.OAuth.GitHub.ClientID != "",
+			"rbac_enabled":       cfg != nil && cfg.Database.Enabled,
+			"audit_log_enabled":  cfg != nil && cfg.SecuritySnapshot().Audit.LogAdminActions,
+			"metrics_enabled":    cfg == nil || cfg.PreferencesSnapshot().FeatureFlags.AdvancedMetrics,
 			"ai_enabled":         cfg != nil && cfg.AI.Enabled && (cfg.AI.Provider == "mock" || cfg.AI.APIKey != ""),
-			"prometheus_enabled": cfg != nil && cfg.Prometheus.Enabled && cfg.Prometheus.URL != "",
+			"prometheus_enabled": prom.Enabled && (prom.URL != "" || len(prom.ClusterURLs) > 0),
 		},
 	}
 
@@ -100,12 +103,12 @@ func (h *SystemSettingsHandler) UpdateOAuthSettings(c *gin.Context) {
 	}
 
 	var req struct {
-		AllowRegistration bool    `json:"allow_registration"`
-		AutoLinkAccounts  bool    `json:"auto_link_accounts"`
-		GitHubEnabled     *bool   `json:"github_enabled"`
-		GitHubClientID    *string `json:"github_client_id"`
+		AllowRegistration  bool    `json:"allow_registration"`
+		AutoLinkAccounts   bool    `json:"auto_link_accounts"`
+		GitHubEnabled      *bool   `json:"github_enabled"`
+		GitHubClientID     *string `json:"github_client_id"`
 		GitHubClientSecret *string `json:"github_client_secret"`
-		GitHubRedirectURL *string `json:"github_redirect_url"`
+		GitHubRedirectURL  *string `json:"github_redirect_url"`
 	}
 
 	if err := c.ShouldBindJSON(&req); err != nil {
@@ -163,25 +166,27 @@ func (h *SystemSettingsHandler) GetSecuritySettings(c *gin.Context) {
 		return
 	}
 
+	security := cfg.SecuritySnapshot()
 	securitySettings := gin.H{
 		"password_policy": gin.H{
-			"min_length":        cfg.Security.Password.MinLength,
-			"require_uppercase": cfg.Security.Password.RequireUppercase,
-			"require_lowercase": cfg.Security.Password.RequireLowercase,
-			"require_numbers":   cfg.Security.Password.RequireNumbers,
-			"require_symbols":   cfg.Security.Password.RequireSymbols,
-			"password_history":  cfg.Security.Password.PasswordHistory,
+			"min_length":        security.Password.MinLength,
+			"require_uppercase": security.Password.RequireUppercase,
+			"require_lowercase": security.Password.RequireLowercase,
+			"require_numbers":   security.Password.RequireNumbers,
+			"require_symbols":   security.Password.RequireSymbols,
+			"password_history":  security.Password.PasswordHistory,
 		},
 		"session_settings": gin.H{
-			"session_timeout": int(cfg.Security.Session.IdleTimeout.Seconds()),
-			"max_sessions":    cfg.Security.Session.MaxConcurrentSessions,
-			"require_2fa":     cfg.Security.Session.Require2FA,
+			"session_timeout": int(security.Session.IdleTimeout.Seconds()),
+			"max_sessions":    security.Session.MaxConcurrentSessions,
+			"require_2fa":     security.Session.Require2FA,
 		},
 		"audit_settings": gin.H{
-			"log_login_attempts": cfg.Security.Audit.LogLoginAttempts,
-			"log_api_calls":      cfg.Security.Audit.LogAPICalls,
-			"log_admin_actions":  cfg.Security.Audit.LogAdminActions,
-			"retention_days":     cfg.Security.Audit.RetentionDays,
+			"log_login_attempts": security.Audit.LogLoginAttempts,
+			"log_api_calls":      security.Audit.LogAPICalls,
+			"log_admin_actions":  security.Audit.LogAdminActions,
+			"retention_days":     security.Audit.RetentionDays,
+			"auto_prune":         security.Audit.AutoPrune,
 		},
 	}
 
@@ -198,23 +203,24 @@ func (h *SystemSettingsHandler) UpdateSecuritySettings(c *gin.Context) {
 
 	var req struct {
 		PasswordPolicy struct {
-			MinLength        int  `json:"min_length"`
-			RequireUppercase bool `json:"require_uppercase"`
-			RequireLowercase bool `json:"require_lowercase"`
-			RequireNumbers   bool `json:"require_numbers"`
-			RequireSymbols   bool `json:"require_symbols"`
-			PasswordHistory  int  `json:"password_history"`
+			MinLength        int   `json:"min_length"`
+			RequireUppercase *bool `json:"require_uppercase"`
+			RequireLowercase *bool `json:"require_lowercase"`
+			RequireNumbers   *bool `json:"require_numbers"`
+			RequireSymbols   *bool `json:"require_symbols"`
+			PasswordHistory  *int  `json:"password_history"`
 		} `json:"password_policy"`
 		SessionSettings struct {
-			SessionTimeout int  `json:"session_timeout"`
-			MaxSessions    int  `json:"max_sessions"`
-			Require2FA     bool `json:"require_2fa"`
+			SessionTimeout int   `json:"session_timeout"`
+			MaxSessions    int   `json:"max_sessions"`
+			Require2FA     *bool `json:"require_2fa"`
 		} `json:"session_settings"`
 		AuditSettings struct {
-			LogLoginAttempts bool `json:"log_login_attempts"`
-			LogAPICalls      bool `json:"log_api_calls"`
-			LogAdminActions  bool `json:"log_admin_actions"`
-			RetentionDays    int  `json:"retention_days"`
+			AutoPrune        *bool `json:"auto_prune"`
+			LogLoginAttempts *bool `json:"log_login_attempts"`
+			LogAPICalls      *bool `json:"log_api_calls"`
+			LogAdminActions  *bool `json:"log_admin_actions"`
+			RetentionDays    *int  `json:"retention_days"`
 		} `json:"audit_settings"`
 	}
 
@@ -223,37 +229,56 @@ func (h *SystemSettingsHandler) UpdateSecuritySettings(c *gin.Context) {
 		return
 	}
 
-	if req.PasswordPolicy.MinLength > 0 {
-		cfg.Security.Password.MinLength = req.PasswordPolicy.MinLength
-	}
-	cfg.Security.Password.RequireUppercase = req.PasswordPolicy.RequireUppercase
-	cfg.Security.Password.RequireLowercase = req.PasswordPolicy.RequireLowercase
-	cfg.Security.Password.RequireNumbers = req.PasswordPolicy.RequireNumbers
-	cfg.Security.Password.RequireSymbols = req.PasswordPolicy.RequireSymbols
-	if req.PasswordPolicy.PasswordHistory >= 0 {
-		cfg.Security.Password.PasswordHistory = req.PasswordPolicy.PasswordHistory
-	}
-
-	if req.SessionSettings.SessionTimeout > 0 {
-		cfg.Security.Session.IdleTimeout = time.Duration(req.SessionSettings.SessionTimeout) * time.Second
-	}
-	if req.SessionSettings.MaxSessions > 0 {
-		cfg.Security.Session.MaxConcurrentSessions = req.SessionSettings.MaxSessions
-	}
-	cfg.Security.Session.Require2FA = req.SessionSettings.Require2FA
-
-	cfg.Security.Audit.LogLoginAttempts = req.AuditSettings.LogLoginAttempts
-	cfg.Security.Audit.LogAPICalls = req.AuditSettings.LogAPICalls
-	cfg.Security.Audit.LogAdminActions = req.AuditSettings.LogAdminActions
-	if req.AuditSettings.RetentionDays > 0 {
-		cfg.Security.Audit.RetentionDays = req.AuditSettings.RetentionDays
-	}
-
-	if err := configs.SaveGlobalConfig(); err != nil {
-		utils.ApiError(c, http.StatusInternalServerError, "Failed to save security settings", err.Error())
+	previous := cfg.SecuritySnapshot()
+	security := previous
+	if mode := req.AuditSettings.AutoPrune; mode != nil && *mode != security.Audit.AutoPrune {
+		utils.ApiError(c, 409, "automatic retention is managed in deployment configuration")
 		return
 	}
-
+	if days := req.AuditSettings.RetentionDays; days != nil {
+		if !configs.ValidAuditRetention(*days) {
+			utils.ApiError(c, 400, "retention_days must be between 1 and 3650")
+			return
+		}
+		if security.Audit.AutoPrune && security.Audit.RetentionDays != *days {
+			utils.ApiError(c, 409, "active retention policy is managed in deployment configuration")
+			return
+		}
+		security.Audit.RetentionDays = *days
+	}
+	if req.PasswordPolicy.MinLength > 0 {
+		security.Password.MinLength = req.PasswordPolicy.MinLength
+	}
+	if days := req.PasswordPolicy.PasswordHistory; days != nil && *days >= 0 {
+		security.Password.PasswordHistory = *days
+	}
+	if req.SessionSettings.SessionTimeout > 0 {
+		security.Session.IdleTimeout = time.Duration(req.SessionSettings.SessionTimeout) * time.Second
+	}
+	if req.SessionSettings.MaxSessions > 0 {
+		security.Session.MaxConcurrentSessions = req.SessionSettings.MaxSessions
+	}
+	apply := func(dst *bool, src *bool) {
+		if src != nil {
+			*dst = *src
+		}
+	}
+	apply(&security.Password.RequireUppercase, req.PasswordPolicy.RequireUppercase)
+	apply(&security.Password.RequireLowercase, req.PasswordPolicy.RequireLowercase)
+	apply(&security.Password.RequireNumbers, req.PasswordPolicy.RequireNumbers)
+	apply(&security.Password.RequireSymbols, req.PasswordPolicy.RequireSymbols)
+	apply(&security.Session.Require2FA, req.SessionSettings.Require2FA)
+	apply(&security.Audit.LogLoginAttempts, req.AuditSettings.LogLoginAttempts)
+	apply(&security.Audit.LogAPICalls, req.AuditSettings.LogAPICalls)
+	apply(&security.Audit.LogAdminActions, req.AuditSettings.LogAdminActions)
+	if err := cfg.SaveSecurity(previous, security); err != nil {
+		if err == configs.ErrSecurityChanged {
+			utils.ApiError(c, 409, err.Error())
+			return
+		}
+		utils.ApiError(c, 500, "Failed to persist security settings")
+		return
+	}
 	utils.ApiSuccess(c, req, "Security settings updated successfully")
 }
 
@@ -265,23 +290,30 @@ func (h *SystemSettingsHandler) GetSystemPreferences(c *gin.Context) {
 		return
 	}
 
+	prefs := cfg.PreferencesSnapshot()
 	preferences := gin.H{
 		"ui_settings": gin.H{
-			"default_theme":    cfg.Preferences.UI.DefaultTheme,
-			"default_language": cfg.Preferences.UI.DefaultLanguage,
-			"items_per_page":   cfg.Preferences.UI.ItemsPerPage,
-			"auto_refresh":     cfg.Preferences.UI.AutoRefresh,
-			"refresh_interval": cfg.Preferences.UI.RefreshInterval,
+			"default_theme":    prefs.UI.DefaultTheme,
+			"default_language": prefs.UI.DefaultLanguage,
+			"items_per_page":   prefs.UI.ItemsPerPage,
+			"auto_refresh":     prefs.UI.AutoRefresh,
+			"refresh_interval": prefs.UI.RefreshInterval,
 		},
 		"notification_settings": gin.H{
-			"email_notifications":   cfg.Preferences.Notifications.EmailNotifications,
-			"browser_notifications": cfg.Preferences.Notifications.BrowserNotifications,
-			"notification_types":    cfg.Preferences.Notifications.NotificationTypes,
+			"email_notifications":   prefs.Notifications.EmailNotifications,
+			"browser_notifications": prefs.Notifications.BrowserNotifications,
+			"notification_types":    prefs.Notifications.NotificationTypes,
+			"email_to":              prefs.Notifications.EmailTo,
+			"smtp_host":             prefs.Notifications.SMTPHost,
+			"smtp_port":             prefs.Notifications.SMTPPort,
+			"smtp_username":         prefs.Notifications.SMTPUsername,
+			"smtp_from":             prefs.Notifications.SMTPFrom,
+			"smtp_password_set":     strings.TrimSpace(prefs.Notifications.SMTPPassword) != "",
 		},
 		"feature_flags": gin.H{
-			"beta_features":    cfg.Preferences.FeatureFlags.BetaFeatures,
-			"experimental_ui":  cfg.Preferences.FeatureFlags.ExperimentalUI,
-			"advanced_metrics": cfg.Preferences.FeatureFlags.AdvancedMetrics,
+			"beta_features":    prefs.FeatureFlags.BetaFeatures,
+			"experimental_ui":  prefs.FeatureFlags.ExperimentalUI,
+			"advanced_metrics": prefs.FeatureFlags.AdvancedMetrics,
 		},
 	}
 
@@ -308,6 +340,12 @@ func (h *SystemSettingsHandler) UpdateSystemPreferences(c *gin.Context) {
 			EmailNotifications   bool     `json:"email_notifications"`
 			BrowserNotifications bool     `json:"browser_notifications"`
 			NotificationTypes    []string `json:"notification_types"`
+			EmailTo              string   `json:"email_to"`
+			SMTPHost             string   `json:"smtp_host"`
+			SMTPPort             int      `json:"smtp_port"`
+			SMTPUsername         string   `json:"smtp_username"`
+			SMTPPassword         string   `json:"smtp_password"`
+			SMTPFrom             string   `json:"smtp_from"`
 		} `json:"notification_settings"`
 		FeatureFlags struct {
 			BetaFeatures    bool `json:"beta_features"`
@@ -321,35 +359,45 @@ func (h *SystemSettingsHandler) UpdateSystemPreferences(c *gin.Context) {
 		return
 	}
 
+	prefs := cfg.PreferencesSnapshot()
 	if req.UISettings.DefaultTheme != "" {
-		cfg.Preferences.UI.DefaultTheme = req.UISettings.DefaultTheme
+		prefs.UI.DefaultTheme = req.UISettings.DefaultTheme
 	}
 	if req.UISettings.DefaultLanguage != "" {
-		cfg.Preferences.UI.DefaultLanguage = req.UISettings.DefaultLanguage
+		prefs.UI.DefaultLanguage = req.UISettings.DefaultLanguage
 	}
 	if req.UISettings.ItemsPerPage > 0 {
-		cfg.Preferences.UI.ItemsPerPage = req.UISettings.ItemsPerPage
+		prefs.UI.ItemsPerPage = req.UISettings.ItemsPerPage
 	}
-	cfg.Preferences.UI.AutoRefresh = req.UISettings.AutoRefresh
+	prefs.UI.AutoRefresh = req.UISettings.AutoRefresh
 	if req.UISettings.RefreshInterval > 0 {
-		cfg.Preferences.UI.RefreshInterval = req.UISettings.RefreshInterval
+		prefs.UI.RefreshInterval = req.UISettings.RefreshInterval
 	}
 
-	cfg.Preferences.Notifications.EmailNotifications = req.NotificationSettings.EmailNotifications
-	cfg.Preferences.Notifications.BrowserNotifications = req.NotificationSettings.BrowserNotifications
+	prefs.Notifications.EmailNotifications = req.NotificationSettings.EmailNotifications
+	prefs.Notifications.BrowserNotifications = req.NotificationSettings.BrowserNotifications
 	if req.NotificationSettings.NotificationTypes != nil {
-		cfg.Preferences.Notifications.NotificationTypes = req.NotificationSettings.NotificationTypes
+		prefs.Notifications.NotificationTypes = req.NotificationSettings.NotificationTypes
+	}
+	prefs.Notifications.EmailTo = strings.TrimSpace(req.NotificationSettings.EmailTo)
+	prefs.Notifications.SMTPHost = strings.TrimSpace(req.NotificationSettings.SMTPHost)
+	prefs.Notifications.SMTPPort = req.NotificationSettings.SMTPPort
+	prefs.Notifications.SMTPUsername = strings.TrimSpace(req.NotificationSettings.SMTPUsername)
+	prefs.Notifications.SMTPFrom = strings.TrimSpace(req.NotificationSettings.SMTPFrom)
+	if strings.TrimSpace(req.NotificationSettings.SMTPPassword) != "" {
+		prefs.Notifications.SMTPPassword = req.NotificationSettings.SMTPPassword
 	}
 
-	cfg.Preferences.FeatureFlags.BetaFeatures = req.FeatureFlags.BetaFeatures
-	cfg.Preferences.FeatureFlags.ExperimentalUI = req.FeatureFlags.ExperimentalUI
-	cfg.Preferences.FeatureFlags.AdvancedMetrics = req.FeatureFlags.AdvancedMetrics
+	prefs.FeatureFlags.BetaFeatures = req.FeatureFlags.BetaFeatures
+	prefs.FeatureFlags.ExperimentalUI = req.FeatureFlags.ExperimentalUI
+	prefs.FeatureFlags.AdvancedMetrics = req.FeatureFlags.AdvancedMetrics
 
-	if err := configs.SaveGlobalConfig(); err != nil {
+	if err := cfg.SavePreferences(prefs); err != nil {
 		utils.ApiError(c, http.StatusInternalServerError, "Failed to save system preferences", err.Error())
 		return
 	}
 
+	req.NotificationSettings.SMTPPassword = ""
 	utils.ApiSuccess(c, req, "System preferences updated successfully")
 }
 
@@ -365,12 +413,12 @@ func (h *SystemSettingsHandler) GetAISettings(c *gin.Context) {
 		provider = "mock"
 	}
 	utils.ApiSuccess(c, gin.H{
-		"enabled":      cfg.AI.Enabled,
-		"provider":     provider,
-		"base_url":     cfg.AI.BaseURL,
-		"model":        cfg.AI.Model,
-		"api_key_set":  cfg.AI.APIKey != "",
-		"ready":        cfg.AI.Enabled && (provider == "mock" || cfg.AI.APIKey != ""),
+		"enabled":     cfg.AI.Enabled,
+		"provider":    provider,
+		"base_url":    cfg.AI.BaseURL,
+		"model":       cfg.AI.Model,
+		"api_key_set": cfg.AI.APIKey != "",
+		"ready":       cfg.AI.Enabled && (provider == "mock" || cfg.AI.APIKey != ""),
 	}, "AI settings retrieved successfully")
 }
 
@@ -429,68 +477,84 @@ func (h *SystemSettingsHandler) GetPrometheusSettings(c *gin.Context) {
 		utils.ApiError(c, http.StatusInternalServerError, "Configuration not available")
 		return
 	}
+	prom := cfg.PrometheusSnapshot()
 	mode := "off"
-	if k8s.IsShowcase() && (!cfg.Prometheus.Enabled || strings.TrimSpace(cfg.Prometheus.URL) == "") {
-		mode = "showcase"
-	} else if cfg.Prometheus.Enabled && strings.TrimSpace(cfg.Prometheus.URL) != "" {
+	if prom.Enabled && len(prom.ClusterURLs) > 0 {
+		mode = "cluster"
+	} else if prom.Enabled && prom.URL != "" {
 		mode = "remote"
+	} else if k8s.IsShowcase() {
+		mode = "showcase"
 	}
 	utils.ApiSuccess(c, gin.H{
-		"enabled": cfg.Prometheus.Enabled,
-		"url":     cfg.Prometheus.URL,
-		"timeout": cfg.Prometheus.Timeout.String(),
-		"mode":    mode,
-		"showcase": k8s.IsShowcase(),
+		"enabled":      prom.Enabled,
+		"url":          prom.URL,
+		"cluster_urls": prom.ClusterURLs,
+		"timeout":      prom.Timeout.String(),
+		"mode":         mode,
+		"showcase":     k8s.IsShowcase(),
 	}, "Prometheus settings retrieved successfully")
 }
 
-// UpdatePrometheusSettings updates Prometheus integration settings.
+func validPrometheusURL(raw string) bool {
+	u, err := url.Parse(raw)
+	return err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Hostname() != "" && u.User == nil && u.RawQuery == "" && u.Fragment == ""
+}
+
 func (h *SystemSettingsHandler) UpdatePrometheusSettings(c *gin.Context) {
 	cfg := h.cfg()
 	if cfg == nil {
-		utils.ApiError(c, http.StatusInternalServerError, "Configuration not available")
+		utils.ApiError(c, 500, "Configuration not available")
 		return
 	}
 	var req struct {
-		Enabled *bool   `json:"enabled"`
-		URL     *string `json:"url"`
-		Timeout *string `json:"timeout"`
+		Enabled     *bool             `json:"enabled"`
+		URL         *string           `json:"url"`
+		ClusterURLs map[string]string `json:"cluster_urls"`
+		Timeout     *string           `json:"timeout"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
-		utils.ApiError(c, http.StatusBadRequest, "Invalid request data", err.Error())
+		utils.ApiError(c, 400, "Invalid request data", err.Error())
 		return
 	}
+	next := cfg.PrometheusSnapshot()
 	if req.Enabled != nil {
-		cfg.Prometheus.Enabled = *req.Enabled
+		next.Enabled = *req.Enabled
 	}
 	if req.URL != nil {
-		cfg.Prometheus.URL = strings.TrimSpace(*req.URL)
-	}
-	if req.Timeout != nil {
-		raw := strings.TrimSpace(*req.Timeout)
-		if raw != "" {
-			d, err := time.ParseDuration(raw)
-			if err != nil || d <= 0 {
-				utils.ApiError(c, http.StatusBadRequest, "timeout must be a positive duration (e.g. 15s)")
-				return
-			}
-			cfg.Prometheus.Timeout = d
+		next.URL = strings.TrimSpace(*req.URL)
+		if next.URL != "" && !validPrometheusURL(next.URL) {
+			utils.ApiError(c, 400, "Invalid Prometheus HTTP(S) base URL")
+			return
 		}
 	}
-	if err := configs.SaveGlobalConfig(); err != nil {
-		utils.ApiError(c, http.StatusInternalServerError, "Failed to save Prometheus settings", err.Error())
+	if req.ClusterURLs != nil {
+		next.ClusterURLs = map[string]string{}
+		seen := map[string]bool{}
+		for id, endpoint := range req.ClusterURLs {
+			endpoint = strings.TrimRight(strings.TrimSpace(endpoint), "/")
+			if endpoint == "" {
+				continue
+			}
+			if !validPrometheusURL(endpoint) || strings.TrimSpace(id) == "" || seen[endpoint] {
+				utils.ApiError(c, 400, "Each cluster requires a distinct Prometheus HTTP(S) base URL without credentials or query parameters")
+				return
+			}
+			seen[endpoint] = true
+			next.ClusterURLs[id] = endpoint
+		}
+	}
+	if req.Timeout != nil && strings.TrimSpace(*req.Timeout) != "" {
+		d, err := time.ParseDuration(strings.TrimSpace(*req.Timeout))
+		if err != nil || d <= 0 {
+			utils.ApiError(c, 400, "timeout must be a positive duration (e.g. 15s)")
+			return
+		}
+		next.Timeout = d
+	}
+	if err := cfg.SavePrometheusSettings(next); err != nil {
+		utils.ApiError(c, 500, "Failed to save Prometheus settings", err.Error())
 		return
 	}
 	h.GetPrometheusSettings(c)
-}
-
-func readVersion() string {
-	if v := os.Getenv("CILIKUBE_VERSION"); v != "" {
-		return v
-	}
-	data, err := os.ReadFile("VERSION")
-	if err != nil {
-		return "1.7.0"
-	}
-	return strings.TrimSpace(string(data))
 }

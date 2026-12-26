@@ -1,5 +1,8 @@
 import type { ButtonHTMLAttributes, InputHTMLAttributes, ReactNode } from 'react'
+import { useLayoutEffect, useRef } from 'react'
 import { createPortal } from 'react-dom'
+import { useTranslation } from 'react-i18next'
+import { X } from 'lucide-react'
 import { cn } from '@/lib/utils'
 
 export { HudSelect, type HudSelectOption } from './HudSelect'
@@ -21,7 +24,8 @@ export function Button({
   return (
     <button
       className={cn(
-        'inline-flex items-center justify-center gap-2 rounded px-4 py-2.5 text-sm font-semibold tracking-wide transition active:scale-[0.98] disabled:opacity-50',
+        'inline-flex items-center justify-center gap-2 rounded-lg px-4 py-2.5 text-sm font-medium transition active:scale-[0.98] disabled:opacity-50',
+        variant === 'primary' && 'app-primary',
         variants[variant],
         className,
       )}
@@ -52,7 +56,7 @@ export function Card({
   className?: string
   children: ReactNode
 }) {
-  return <div className={cn('hud-panel rounded', className)}>{children}</div>
+  return <div className={cn('hud-panel rounded-xl', className)}>{children}</div>
 }
 
 export function Panel({
@@ -62,7 +66,7 @@ export function Panel({
   className?: string
   children: ReactNode
 }) {
-  return <div className={cn('hud-panel rounded', className)}>{children}</div>
+  return <div className={cn('hud-panel rounded-xl', className)}>{children}</div>
 }
 
 export function Badge({
@@ -82,7 +86,7 @@ export function Badge({
   return (
     <span
       className={cn(
-        'inline-flex items-center rounded border px-2 py-0.5 text-[11px] font-semibold tracking-wider uppercase',
+        'app-badge inline-flex items-center rounded-md border px-2 py-0.5 text-[11px] font-medium',
         tones[tone],
       )}
     >
@@ -93,18 +97,21 @@ export function Badge({
 
 export function PageHeader({
   title,
+  count,
   subtitle,
   action,
 }: {
   title: string
+  count?: number
   subtitle?: string
   action?: ReactNode
 }) {
   return (
-    <div className="mb-2.5 flex w-full shrink-0 flex-col gap-2.5 sm:mb-3 sm:flex-row sm:flex-wrap sm:items-end sm:justify-between sm:gap-3">
+    <div className="mb-2.5 flex w-full shrink-0 flex-col gap-2.5 sm:mb-3 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between sm:gap-3">
       <div className="min-w-0">
-        <h1 className="page-header-title font-display text-xl font-semibold tracking-[-0.01em] text-text">
+        <h1 className="page-header-title font-display text-xl font-semibold tracking-tight text-text sm:text-2xl">
           {title}
+          {count !== undefined && <span className="page-count">{count}</span>}
         </h1>
         {subtitle ? (
           <p className="mt-1 line-clamp-2 text-[13px] text-text-dim">{subtitle}</p>
@@ -169,6 +176,7 @@ export function Modal({
   onClose,
   children,
   wide,
+  escapeClose,
 }: {
   open: boolean
   title: string
@@ -176,7 +184,28 @@ export function Modal({
   onClose: () => void
   children: ReactNode
   wide?: boolean
+  /** Opt into keyboard focus management. Pass false to protect a dirty draft. */
+  escapeClose?: boolean
 }) {
+  const { t } = useTranslation()
+  const panel = useRef<HTMLDivElement>(null)
+  const managed = escapeClose !== undefined
+  useLayoutEffect(() => {
+    if (!managed || !open || !panel.current) return
+    const previous = document.activeElement
+    panel.current.querySelector('button')?.focus({ preventScroll: true })
+    return () => {
+      if (previous instanceof HTMLElement && previous.isConnected) previous.focus({ preventScroll: true })
+    }
+  }, [managed, open])
+  // Switching between read and edit can replace the currently focused
+  // button. Keep subsequent keyboard input inside the topmost dialog.
+  useLayoutEffect(() => {
+    if (managed && open && panel.current && document.activeElement === document.body &&
+      [...document.querySelectorAll('.ui-modal-root [aria-modal="true"]')].at(-1) === panel.current) {
+      panel.current.querySelector('button')?.focus({ preventScroll: true })
+    }
+  })
   if (!open) return null
   // Portal to body: page transitions (framer-motion transform) + shell overflow
   // otherwise trap position:fixed and clip dialogs.
@@ -184,13 +213,38 @@ export function Modal({
     <div className="ui-modal-root fixed inset-0 flex items-end justify-center p-0 sm:items-center sm:p-4 md:p-6">
       <button
         type="button"
-        aria-label="Close overlay"
-        className="absolute inset-0 bg-bg/80 backdrop-blur-sm"
+        aria-label={t('common.close')}
+        tabIndex={managed ? -1 : undefined}
+        className="absolute inset-0 bg-black/35 backdrop-blur-[2px]"
         onClick={onClose}
       />
       <div
+        ref={panel}
+        onKeyDown={event => {
+          if (!managed || (event.key !== 'Tab' && event.key !== 'Escape') ||
+            event.defaultPrevented || event.nativeEvent.isComposing ||
+            !event.currentTarget.contains(event.target as Node) ||
+            document.querySelector('dialog[open], [role="listbox"]') ||
+            [...document.querySelectorAll('.ui-modal-root [aria-modal="true"]')].at(-1) !== event.currentTarget) return
+          if (event.key === 'Escape' && escapeClose) {
+            event.preventDefault()
+            event.stopPropagation()
+            onClose()
+          }
+          if (event.key !== 'Tab') return
+          const controls = [...event.currentTarget.querySelectorAll<HTMLElement>(
+            'button:enabled, a[href], input:enabled, select:enabled, textarea:enabled, [tabindex="0"]',
+          )].filter(el => el.tabIndex >= 0 && el.getClientRects().length > 0)
+          const first = controls[0]
+          const last = controls.at(-1)
+          if (document.activeElement === (event.shiftKey ? first : last)) {
+            event.preventDefault()
+            if (event.shiftKey) last?.focus()
+            else first?.focus()
+          }
+        }}
         className={cn(
-          'relative flex max-h-[92dvh] w-full flex-col overflow-hidden rounded-t-xl border border-line bg-panel-solid shadow-[0_0_40px_rgba(53,230,255,0.12)] sm:max-h-[88vh] sm:rounded',
+          'relative flex max-h-[92dvh] w-full flex-col overflow-hidden rounded-t-xl border border-line bg-panel-solid shadow-[var(--menu-shadow)] sm:max-h-[88vh] sm:rounded-2xl',
           wide ? 'max-w-6xl' : 'max-w-3xl',
         )}
         role="dialog"
@@ -199,14 +253,13 @@ export function Modal({
       >
         <div className="flex items-start justify-between gap-3 border-b border-line px-4 py-3 sm:gap-4 sm:px-5 sm:py-4">
           <div className="min-w-0">
-            <div className="hud-label">Action</div>
-            <h2 className="mt-1 truncate font-display text-base font-bold tracking-[0.12em] text-text sm:text-lg">
+            <h2 className="truncate font-display text-base font-semibold text-text sm:text-lg">
               {title}
             </h2>
             {subtitle ? <p className="mt-1 truncate text-xs text-text-dim">{subtitle}</p> : null}
           </div>
-          <Button variant="ghost" className="h-9 w-9 shrink-0 px-0" onClick={onClose} type="button">
-            ✕
+          <Button variant="ghost" className="h-9 w-9 shrink-0 px-0" onClick={onClose} type="button" aria-label={t('common.close')}>
+            <X size={18} />
           </Button>
         </div>
         <div className="min-h-0 flex-1 overflow-auto overscroll-contain pb-[env(safe-area-inset-bottom)]">

@@ -10,13 +10,7 @@ export type FontPack = {
   cjk: boolean
 }
 
-/*
- * Nothing curated: no system-ui stack, no explicit CJK list. The generic families
- * resolve to whatever the browser is configured to use, and browsers already fall back
- * per character for glyphs the chosen face lacks, so naming CJK faces only overrides a
- * choice the user has already made.
- */
-const BROWSER_SANS = 'sans-serif'
+const BROWSER_SANS = '"Geist Sans", "PingFang SC", "Microsoft YaHei UI", system-ui, sans-serif'
 const BROWSER_MONO = 'ui-monospace, monospace'
 
 /** Maple Mono ships Latin only; CJK falls through to the browser's own monospace. */
@@ -26,7 +20,7 @@ const MAPLE_CN = `"Maple Mono CN", "Maple Mono", ${BROWSER_MONO}`
 export const FONT_PACKS: FontPack[] = [
   {
     id: 'sans',
-    name: 'Browser default + Maple Mono',
+    name: 'Geist Sans + Maple Mono',
     display: BROWSER_SANS,
     sans: BROWSER_SANS,
     mono: MAPLE,
@@ -96,12 +90,6 @@ export function applyFont(pack: FontPack): void {
   root.style.setProperty('--font-display', pack.display)
   root.style.setProperty('--font-sans', pack.sans)
   root.style.setProperty('--font-mono', pack.mono)
-  /*
-   * The wordmark follows the pack rather than having a face of its own, so an all-mono
-   * pack really is all-mono. This used to be pinned to "Geist Sans", which the app never
-   * loads a @font-face for, leaving the wordmark to render in the first installed CJK
-   * face's Latin glyphs.
-   */
   root.style.setProperty('--font-brand', pack.display)
 }
 

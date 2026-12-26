@@ -7,6 +7,7 @@ import (
 
 	appsv1 "k8s.io/api/apps/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/watch"
 	"k8s.io/client-go/kubernetes"
@@ -25,13 +26,15 @@ type ResourceClient[T runtime.Object] interface {
 
 // ResourceService resource service interface
 type ResourceService[T runtime.Object] interface {
-	List(clientset kubernetes.Interface, namespace, selector string, limit int64, continueToken string) (runtime.Object, error)
+	GetContext(ctx context.Context, clientset kubernetes.Interface, namespace, name string) (T, error)
+	Preview(ctx context.Context, cs kubernetes.Interface, namespace string, obj T, update bool) (T, error)
+	List(ctx context.Context, clientset kubernetes.Interface, namespace, selector string, limit int64, continueToken string) (runtime.Object, error)
 	Get(clientset kubernetes.Interface, namespace, name string) (T, error)
 	Create(clientset kubernetes.Interface, namespace string, obj T) (T, error)
 	Update(clientset kubernetes.Interface, namespace, name string, obj T) (T, error)
 	Patch(clientset kubernetes.Interface, namespace, name string, current T, patchData map[string]interface{}) (T, error)
-	Delete(clientset kubernetes.Interface, namespace, name string) error
-	Watch(ctx context.Context, clientset kubernetes.Interface, namespace, selector string, resourceVersion string, timeoutSeconds int64) (watch.Interface, error)
+	Delete(ctx context.Context, clientset kubernetes.Interface, namespace, name string, opts metav1.DeleteOptions) error
+	Watch(ctx context.Context, clientset kubernetes.Interface, namespace, name, selector string, resourceVersion string, timeoutSeconds int64) (watch.Interface, error)
 }
 
 // BaseResourceService basic resource service implementation
@@ -48,19 +51,30 @@ func NewBaseResourceService[T runtime.Object](client ResourceClient[T]) *BaseRes
 
 // Get retrieves a single resource
 func (s *BaseResourceService[T]) Get(clientset kubernetes.Interface, namespace, name string) (T, error) {
-	ctx := context.Background()
+	return s.GetContext(context.Background(), clientset, namespace, name)
+}
+
+func (s *BaseResourceService[T]) GetContext(ctx context.Context, clientset kubernetes.Interface, namespace, name string) (T, error) {
 	return s.client.Get(ctx, clientset, namespace, name, metav1.GetOptions{})
 }
 
 // List retrieves resource list
-func (s *BaseResourceService[T]) List(clientset kubernetes.Interface, namespace, selector string, limit int64, continueToken string) (runtime.Object, error) {
-	ctx := context.Background()
+func (s *BaseResourceService[T]) List(ctx context.Context, clientset kubernetes.Interface, namespace, selector string, limit int64, continueToken string) (runtime.Object, error) {
 	opts := metav1.ListOptions{
 		LabelSelector: selector,
 		Limit:         limit,
 		Continue:      continueToken,
 	}
 	return s.client.List(ctx, clientset, namespace, opts)
+}
+
+// Preview uses the same typed client as the write, with no fallback to an ordinary write.
+func (s *BaseResourceService[T]) Preview(ctx context.Context, cs kubernetes.Interface, namespace string, obj T, update bool) (T, error) {
+	dry := []string{metav1.DryRunAll}
+	if update {
+		return s.client.Update(ctx, cs, namespace, obj, metav1.UpdateOptions{DryRun: dry, FieldValidation: metav1.FieldValidationStrict})
+	}
+	return s.client.Create(ctx, cs, namespace, obj, metav1.CreateOptions{DryRun: dry, FieldValidation: metav1.FieldValidationStrict})
 }
 
 // Create creates resource
@@ -126,19 +140,19 @@ func toInt32(v interface{}) (int32, bool) {
 	}
 }
 
-// Delete deletes resource
-func (s *BaseResourceService[T]) Delete(clientset kubernetes.Interface, namespace, name string) error {
-	ctx := context.Background()
-	return s.client.Delete(ctx, clientset, namespace, name, metav1.DeleteOptions{})
+// Delete passes preconditions through to the same API request as the deletion.
+func (s *BaseResourceService[T]) Delete(ctx context.Context, clientset kubernetes.Interface, namespace, name string, opts metav1.DeleteOptions) error {
+	return s.client.Delete(ctx, clientset, namespace, name, opts)
 }
 
 // Watch watches resource changes
-func (s *BaseResourceService[T]) Watch(ctx context.Context, clientset kubernetes.Interface, namespace, selector string, resourceVersion string, timeoutSeconds int64) (watch.Interface, error) {
+func (s *BaseResourceService[T]) Watch(ctx context.Context, clientset kubernetes.Interface, namespace, name, selector string, resourceVersion string, timeoutSeconds int64) (watch.Interface, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	opts := metav1.ListOptions{
 		LabelSelector:   selector,
+		FieldSelector:   fields.OneTermEqualSelector("metadata.name", name).String(),
 		ResourceVersion: resourceVersion,
 		Watch:           true,
 	}

@@ -34,3 +34,21 @@ func TestPoliciesForLogicalPermission(t *testing.T) {
 	_, ok = policiesForLogicalPermission("not:a:real:permission")
 	assert.False(t, ok)
 }
+
+func TestSnapshotRoleAndInvalidEdit(t *testing.T) {
+	e := newTestViewerEnforcer(t)
+	p := NewPermissionService(nil, e)
+	_, err := e.AddGroupingPolicy("user:7", "storage-ops")
+	assert.NoError(t, err)
+	assert.NoError(t, p.SetLogicalPermissionsForRole("storage-ops", []string{"write:volumesnapshots"}))
+	assert.False(t, p.CanCreateSnapshot(7, "demo", "db"))
+	names := []string{"read:compliance", "read:loghistory", "read:claimdiagnosis", "write:volumesnapshots"}
+	assert.NoError(t, p.SetLogicalPermissionsForRole("storage-ops", names))
+	assert.True(t, p.CanCreateSnapshot(7, "demo", "db"))
+	assert.Error(t, p.SetLogicalPermissionsForRole("storage-ops", []string{"read:pv", "unknown"}))
+	current, err := p.GetLogicalPermissionsForRole("storage-ops")
+	assert.NoError(t, err)
+	assert.ElementsMatch(t, names, current)
+	assert.False(t, p.CanCreateSnapshot(1, "demo", "db"))
+	assert.False(t, NewPermissionService(nil, nil).CanCreateSnapshot(7, "demo", "db"))
+}

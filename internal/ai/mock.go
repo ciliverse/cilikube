@@ -263,9 +263,9 @@ func buildMockAnswer(
 	}
 	if len(refs) > 0 {
 		if zh {
-			b.WriteString("下方卡片可直接打开详情 / 日志 / 终端；需要改配置时请进控制台操作。")
+			b.WriteString("可通过下方卡片查看详情或日志。修改配置请进入控制台。")
 		} else {
-			b.WriteString("Use the cards below for details / logs / terminal. Make changes in the console.")
+			b.WriteString("Use the cards below for details or logs. Make changes in the console.")
 		}
 	} else if strings.Contains(q, "日志") || strings.Contains(raw, "日志") || strings.Contains(q, "log") {
 		if zh {

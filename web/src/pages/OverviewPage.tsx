@@ -1,17 +1,22 @@
-import { useMemo } from 'react'
+import { useMemo, useState, type ReactNode } from 'react'
 import { Link } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { motion } from 'framer-motion'
-import { Activity, Boxes, Container, Server, Siren } from 'lucide-react'
-import { getNodeMetrics, getSummary, listEvents } from '@/api/cluster'
+import { Activity, Boxes, Container, Server, Siren, RefreshCw, SlidersHorizontal } from 'lucide-react'
+import { getCapabilities, getNodeMetrics, getSummary, listEvents } from '@/api/cluster'
 import { useCluster } from '@/store/cluster'
 import { useAuth } from '@/store/auth'
-import { Badge, Card, EmptyState, PageHeader, StatCard } from '@/components/ui'
+import { Badge, Button, Card, EmptyState, PageHeader, StatCard } from '@/components/ui'
 import { HudTable, HudTableScroll } from '@/components/HudTableScroll'
 import { formatPercent } from '@/lib/utils'
 import { shouldSkipEnterAnim } from '@/lib/motionPrefs'
 import { parseNodeMetricsSummary } from '@/lib/nodeMetricsSummary'
+
+import { loadLayout, type Layout, type Widget } from '@/lib/dashboard'
+import { DashboardEditor } from '@/components/DashboardEditor'
+import { ClusterChecks } from '@/components/ClusterChecks'
+import { isAxiosError } from 'axios'
 
 const skipEnter = shouldSkipEnterAnim()
 const container = {
@@ -68,38 +73,69 @@ function UsageBar({ label, percent, detail }: { label: string; percent: number; 
 }
 
 export function OverviewPage() {
+  const { user } = useAuth()
+  const account = String(user?.id ?? user?.username)
+  return <Dashboard key={account} account={account} />
+}
+
+function Dashboard({ account }: { account: string }) {
   const { t } = useTranslation()
   const { clusterId, activeCluster } = useCluster()
   const { checkPermission } = useAuth()
-
+  const storageKey = 'cilikube_dashboard_v1:' + account
+  const [layout, setLayout] = useState(() => loadLayout(storageKey))
+  const [editing, setEditing] = useState(false)
+  const [storageError, setStorageError] = useState(false)
+  const save = (value: Layout) => {
+    setLayout(value)
+    setEditing(false)
+    try {
+      localStorage.setItem(storageKey, JSON.stringify(value))
+      setStorageError(false)
+    } catch {
+      setStorageError(true)
+    }
+  }
+  const enabled = (...ids: Widget[]) => !!clusterId && ids.some(id => !layout.hidden.includes(id))
+  const options = { retry: false, refetchInterval: layout.interval ? layout.interval * 1000 : false as const }
   const summaryQ = useQuery({
-    queryKey: ['summary', clusterId],
-    queryFn: getSummary,
-    enabled: Boolean(clusterId),
+    ...options,
+    queryKey: ['summary', clusterId, account],
+    queryFn: ({ signal }) => getSummary(clusterId, signal),
+    enabled: enabled('highlights', 'clusterResources'),
   })
   const eventsQ = useQuery({
-    queryKey: ['events-recent', clusterId],
-    queryFn: () => listEvents({ limit: 50 }),
-    enabled: Boolean(clusterId),
+    ...options,
+    queryKey: ['events-recent', clusterId, account],
+    queryFn: ({ signal }) => listEvents({ limit: 50, clusterId }, signal),
+    enabled: enabled('highlights', 'recentEvents'),
   })
   const metricsQ = useQuery({
-    queryKey: ['node-metrics', clusterId],
-    queryFn: getNodeMetrics,
-    enabled: Boolean(clusterId),
-    refetchInterval: 20_000,
+    ...options,
+    queryKey: ['node-metrics', clusterId, account],
+    queryFn: ({ signal }) => getNodeMetrics(clusterId, signal),
+    enabled: enabled('highlights', 'nodeSnapshot', 'nodeUsage'),
   })
-
-  const metrics = metricsQ.data?.nodes || []
-  const events = eventsQ.data?.events || []
-  const warningEvents = events.filter((e: any) => e.type === 'Warning')
-  const summary = summaryQ.data
-
+  const checksQ = useQuery({
+    queryKey: ['capabilities', clusterId, account],
+    queryFn: ({ signal }) => getCapabilities(clusterId, signal),
+    enabled: enabled('capabilities'),
+    retry: false, staleTime: 60_000, gcTime: 300_000,
+  })
+  const active = [summaryQ, eventsQ, metricsQ, checksQ].filter(q => q.isEnabled)
+  const fetching = active.some(q => q.isFetching)
+  const error = active.find(q => q.isError)?.error
+  const metrics = useMemo(() => metricsQ.isError ? [] : metricsQ.data?.nodes || [], [metricsQ.data, metricsQ.isError])
+  const events = eventsQ.isError ? [] : eventsQ.data?.events || []
+  const warningEvents = events.filter(e => e.type === 'Warning')
+  const summary = summaryQ.isError ? undefined : summaryQ.data
+  const tiles = RESOURCE_TILES.filter(tile => !tile.resource || checkPermission(tile.resource, 'read'))
   const rollup = useMemo(() => parseNodeMetricsSummary(metrics), [metrics])
 
   const cards = [
     {
       label: t('overview.nodes'),
-      value: summary?.nodes ?? rollup.totalNodes ?? '-',
+      value: summary?.nodes ?? (rollup.totalNodes || '—'),
       icon: <Server className="h-5 w-5" />,
     },
     {
@@ -119,35 +155,18 @@ export function OverviewPage() {
     },
     {
       label: t('overview.recentWarnings'),
-      value: warningEvents.length,
+      value: eventsQ.isSuccess ? warningEvents.length : '—',
       icon: <Siren className="h-5 w-5" />,
     },
   ]
 
-  return (
-    <div className="flex w-full min-w-0 flex-col gap-3 sm:gap-4">
-      <PageHeader
-        title={t('overview.title')}
-        subtitle={t('overview.subtitle')}
-        action={
-          <div className="flex flex-wrap items-center gap-2">
-            <Badge tone="accent">{activeCluster?.name || clusterId || '—'}</Badge>
-            <Link
-              to="/fleet"
-              className="text-xs text-cyan hover:underline"
-              title={t('overview.viewFleet')}
-            >
-              {t('overview.viewFleet')}
-            </Link>
-          </div>
-        }
-      />
-
+  const sections: Record<Widget, ReactNode> = {
+    highlights: (
       <motion.div
         variants={container}
         initial="hidden"
         animate="show"
-        className="grid w-full grid-cols-2 gap-2 sm:grid-cols-3 sm:gap-3 xl:grid-cols-5"
+        className="grid w-full grid-cols-2 gap-2 @md:grid-cols-3 sm:gap-3 @3xl:grid-cols-5"
       >
         {cards.map((card) => (
           <motion.div key={card.label} variants={item}>
@@ -155,25 +174,25 @@ export function OverviewPage() {
           </motion.div>
         ))}
       </motion.div>
-
-      <Card className="min-w-0 p-3 sm:p-5">
+    ),
+    clusterResources: (
+      <Card className="h-full min-w-0 p-3 sm:p-5">
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2 sm:mb-4">
           <div className="min-w-0">
-            <h2 className="font-display text-base font-bold tracking-[0.12em] sm:text-lg">
+            <h2 className="text-base font-semibold">
               {t('overview.clusterResources')}
             </h2>
             <p className="mt-1 hidden text-xs text-text-dim sm:block">
-              Cluster-wide counts from /api/v1/summary/resources · click to open list
+              {t('overview.resourceHint')}
             </p>
           </div>
           <Badge tone="neutral">
-            {summaryQ.isLoading ? t('common.loading') : `${RESOURCE_TILES.length} types`}
+            {summaryQ.isLoading ? t('common.loading') : t('overview.types', { count: tiles.length })}
           </Badge>
         </div>
-        <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-3 sm:gap-2 lg:grid-cols-4 xl:grid-cols-6">
-          {RESOURCE_TILES.map((tile) => {
+        <div className="grid grid-cols-2 gap-1.5 @md:grid-cols-3 sm:gap-2 @2xl:grid-cols-4 @4xl:grid-cols-6">
+          {tiles.map((tile) => {
             const count = summary?.[tile.field]
-            const allowed = !tile.resource || checkPermission(tile.resource, 'read')
             const value = count == null ? '—' : count
             const inner = (
               <>
@@ -183,17 +202,6 @@ export function OverviewPage() {
                 </div>
               </>
             )
-            if (!allowed) {
-              return (
-                <div
-                  key={tile.key}
-                  className="rounded border border-line/60 bg-mist/40 px-2.5 py-2.5 opacity-50 sm:px-3 sm:py-3"
-                  title="No permission"
-                >
-                  {inner}
-                </div>
-              )
-            }
             return (
               <Link
                 key={tile.key}
@@ -207,27 +215,28 @@ export function OverviewPage() {
         </div>
         {!summaryQ.isLoading && !summary ? (
           <div className="mt-3">
-            <EmptyState>Summary unavailable for this cluster.</EmptyState>
+            <EmptyState>{t('overview.unavailable')}</EmptyState>
           </div>
         ) : null}
       </Card>
-
-      <Card className="min-w-0 p-3 sm:p-5">
+    ),
+    nodeSnapshot: (
+      <Card className="h-full min-w-0 p-3 sm:p-5">
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2 sm:mb-4">
           <div className="min-w-0">
-            <h2 className="font-display text-base font-bold tracking-[0.12em] sm:text-lg">
+            <h2 className="text-base font-semibold">
               {t('overview.nodeSnapshot')}
             </h2>
             <p className="mt-1 hidden text-xs text-text-dim sm:block">
-              Aggregated from metrics-server · point-in-time (not Prometheus history)
+              {t('overview.snapshotHint')}
             </p>
           </div>
           <Badge tone="neutral">
-            {rollup.totalNodes} {t('overview.nodes').toLowerCase()}
+            {metricsQ.isSuccess && rollup.totalNodes ? rollup.totalNodes : '—'} {t('overview.nodes').toLowerCase()}
           </Badge>
         </div>
         {rollup.totalNodes ? (
-          <div className="grid grid-cols-2 gap-2 sm:gap-4 md:grid-cols-2 lg:grid-cols-4">
+          <div className="grid grid-cols-2 gap-2 sm:gap-4 @3xl:grid-cols-4">
             <div className="rounded border border-line bg-mist px-2.5 py-2.5 sm:px-3 sm:py-3">
               <div className="hud-label">{t('overview.avgCpu')}</div>
               <div className="mt-1 font-display text-lg font-semibold text-text sm:text-xl">
@@ -235,18 +244,18 @@ export function OverviewPage() {
               </div>
             </div>
             <div className="rounded border border-line bg-mist px-2.5 py-2.5 sm:px-3 sm:py-3">
-              <div className="hud-label">Avg Memory</div>
+              <div className="hud-label">{t('overview.memory')}</div>
               <div className="mt-1 font-display text-lg font-semibold text-text sm:text-xl">
                 {formatPercent(rollup.avgMemoryUsagePercent)}
               </div>
             </div>
             <div className="rounded border border-line bg-mist px-2.5 py-2.5 sm:px-3 sm:py-3">
-              <div className="hud-label">Capacity</div>
+              <div className="hud-label">{t('overview.capacity')}</div>
               <div className="mt-1 font-mono text-xs text-text sm:text-sm">
                 {rollup.totalCpuCores} cores · {rollup.totalMemoryGB} Gi
               </div>
             </div>
-            <div className="col-span-2 space-y-3 rounded border border-line bg-mist px-2.5 py-2.5 sm:px-3 sm:py-3 md:col-span-2 lg:col-span-1">
+            <div className="col-span-2 space-y-3 rounded border border-line bg-mist px-2.5 py-2.5 sm:px-3 sm:py-3 @3xl:col-span-1">
               <UsageBar
                 label="CPU requests"
                 percent={rollup.totalCpuRequestsPercent}
@@ -261,22 +270,23 @@ export function OverviewPage() {
           </div>
         ) : (
           <EmptyState>
-            {metricsQ.isLoading ? t('common.loading') : 'Connect metrics-server to populate node snapshot.'}
+            {metricsQ.isLoading ? t('common.loading') : t('overview.metricsEmpty')}
           </EmptyState>
         )}
       </Card>
-
-      <div className="grid w-full gap-3 sm:gap-4 lg:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)]">
-        <Card className="min-w-0 overflow-hidden">
+    ),
+    capabilities: <ClusterChecks query={checksQ} />,
+    nodeUsage: (
+        <Card className="h-full min-w-0 overflow-hidden">
           <div className="border-b border-line px-3 py-3 sm:px-5 sm:py-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <h2 className="font-display text-base font-bold tracking-[0.12em] sm:text-lg">
+              <h2 className="text-base font-semibold">
                 {t('overview.nodeUsage')}
               </h2>
-              <Badge tone="neutral">snapshot</Badge>
+              <Badge tone="neutral">{t('overview.snapshot')}</Badge>
             </div>
             <p className="mt-1 hidden text-sm text-text-dim sm:block">
-              Per-node CPU / memory / request saturation
+              {t('overview.nodeHint')}
             </p>
           </div>
           <HudTableScroll pinFirst wide>
@@ -310,7 +320,7 @@ export function OverviewPage() {
                 {!metricsQ.isLoading && !metrics.length ? (
                   <tr>
                     <td colSpan={5}>
-                      <EmptyState>Connect metrics-server to populate this table.</EmptyState>
+                      <EmptyState>{t('overview.metricsEmpty')}</EmptyState>
                     </td>
                   </tr>
                 ) : null}
@@ -325,16 +335,18 @@ export function OverviewPage() {
             </HudTable>
           </HudTableScroll>
         </Card>
-
-        <Card className="min-w-0 p-3 sm:p-5">
+    ),
+    recentEvents: (
+        <Card className="h-full min-w-0 p-3 sm:p-5">
           <div className="mb-3 flex items-center justify-between gap-2 sm:mb-4">
-            <h2 className="font-display text-base font-bold tracking-[0.12em] sm:text-lg">
+            <h2 className="text-base font-semibold">
               {t('overview.recentEvents')}
             </h2>
             <div className="flex items-center gap-2">
-              <Badge tone="warn">{warningEvents.length} warn</Badge>
+              <Link to="/alerts" className="text-xs text-cyan hover:underline">{t('alerts.title')}</Link>
+              {eventsQ.isSuccess && <Badge tone={warningEvents.length ? 'warn' : 'neutral'}>{warningEvents.length} Warning</Badge>}
               <Link to="/events" className="text-xs font-semibold text-cyan hover:underline">
-                All
+                {t('overview.all')}
               </Link>
             </div>
           </div>
@@ -356,11 +368,40 @@ export function OverviewPage() {
               </div>
             ))}
             {!eventsQ.isLoading && !events.length ? (
-              <div className="text-sm text-text-dim">No recent events</div>
+              <div className="text-sm text-text-dim">{t(eventsQ.isError ? 'overview.unavailable' : 'overview.noEvents')}</div>
             ) : null}
           </div>
         </Card>
-      </div>
+    ),
+  }
+  return (
+    <div className="flex w-full min-w-0 flex-col gap-3 pb-14">
+      <PageHeader title={t('overview.title')} subtitle={activeCluster?.name || clusterId || t('topology.pickCluster')}
+        action={<div className="flex flex-wrap items-center gap-2">
+          <Link to="/inspection" className="mr-2 text-sm text-cyan hover:underline">{t('inspect.title')}</Link>
+          <Link to="/efficiency" className="mr-2 text-sm text-cyan hover:underline">{t('efficiency.title')}</Link>
+          <Link to="/fleet" className="mr-2 text-sm text-cyan hover:underline">{t('overview.viewFleet')}</Link>
+          <Button variant="outline" className="size-9 p-0" aria-label={t('common.refresh')} disabled={!clusterId || fetching}
+            onClick={() => active.forEach(q => void q.refetch())}>
+            <RefreshCw size={15} className={fetching ? 'animate-spin' : ''} />
+          </Button>
+          <Button variant="outline" className="h-9 px-3" onClick={() => setEditing(true)}>
+            <SlidersHorizontal size={15} />{t('overview.customize')}
+          </Button>
+        </div>} />
+      {editing && <DashboardEditor layout={layout} onClose={() => setEditing(false)} onSave={save} />}
+      {storageError && <p role="alert" className="text-sm text-warn">{t('overview.storageError')}</p>}
+      {error && <p role="alert" className="text-sm text-warn">
+        {t(isAxiosError(error) && error.response?.status === 403 ? 'overview.forbidden' : 'overview.partial')}
+      </p>}
+      {clusterId && <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
+        {layout.order.filter(id => !layout.hidden.includes(id)).map(id => (
+          <section key={id} aria-label={t('overview.' + id)} data-widget={id}
+            className={'@container min-w-0 ' + (layout.half.includes(id) ? '' : 'lg:col-span-2')}>
+            {sections[id]}
+          </section>
+        ))}
+      </div>}
     </div>
   )
 }

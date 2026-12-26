@@ -36,7 +36,7 @@ func (h *IdentityHandler) VerifyMFA(c *gin.Context) {
 
 func (h *IdentityHandler) BeginTOTP(c *gin.Context) {
 	userID, _ := c.Get("user_id")
-	secret, url, err := h.auth.BeginTOTPSetup(userID.(uint))
+	secret, url, err := h.auth.BeginTOTPSetup(userID.(uint), c.GetString("session_id"))
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"code": 400, "message": err.Error()})
 		return
@@ -53,7 +53,7 @@ func (h *IdentityHandler) ConfirmTOTP(c *gin.Context) {
 		return
 	}
 	userID, _ := c.Get("user_id")
-	if err := h.auth.ConfirmTOTP(userID.(uint), req.Code); err != nil {
+	if err := h.auth.ConfirmTOTP(userID.(uint), c.GetString("session_id"), req.Code); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"code": 400, "message": err.Error()})
 		return
 	}
@@ -78,7 +78,7 @@ func (h *IdentityHandler) DisableTOTP(c *gin.Context) {
 
 func (h *IdentityHandler) BeginPasskeyRegister(c *gin.Context) {
 	userID, _ := c.Get("user_id")
-	sessionID, options, err := h.auth.BeginPasskeyRegister(userID.(uint), c.GetHeader("Origin"))
+	sessionID, options, err := h.auth.BeginPasskeyRegister(userID.(uint), c.GetHeader("Origin"), c.GetString("session_id"))
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"code": 400, "message": err.Error()})
 		return
@@ -88,7 +88,7 @@ func (h *IdentityHandler) BeginPasskeyRegister(c *gin.Context) {
 
 func (h *IdentityHandler) FinishPasskeyRegister(c *gin.Context) {
 	userID, _ := c.Get("user_id")
-	if err := h.auth.FinishPasskeyRegister(userID.(uint), c.Query("session_id"), c.Request); err != nil {
+	if err := h.auth.FinishPasskeyRegister(userID.(uint), c.Query("session_id"), c.GetString("session_id"), c.Request); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"code": 400, "message": err.Error()})
 		return
 	}

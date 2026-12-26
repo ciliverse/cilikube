@@ -39,7 +39,7 @@ type SkillSeed = {
   toolsHint?: string[]
 }
 
-const CUSTOM_STORAGE_KEY = 'cilikube_ai_custom_skills_v1'
+const customKey = (account: string) => 'cilikube_ai_custom_skills_v2:' + account
 const MAX_CUSTOM_SKILLS = 30
 const MAX_LABEL = 24
 const MAX_BLURB = 48
@@ -284,9 +284,9 @@ function customBlurbFallback(lang?: string): string {
   return isZhLang(lang) ? '自定义 Prompt' : 'Custom prompt'
 }
 
-function readCustomSkills(): AiSkillDef[] {
+function readCustomSkills(account: string): AiSkillDef[] {
   try {
-    const raw = localStorage.getItem(CUSTOM_STORAGE_KEY)
+    const raw = localStorage.getItem(customKey(account))
     if (!raw) return []
     const parsed = JSON.parse(raw) as AiSkillDef[]
     if (!Array.isArray(parsed)) return []
@@ -306,20 +306,20 @@ function readCustomSkills(): AiSkillDef[] {
   }
 }
 
-function writeCustomSkills(skills: AiSkillDef[]) {
+function writeCustomSkills(account: string, skills: AiSkillDef[]) {
   try {
-    localStorage.setItem(CUSTOM_STORAGE_KEY, JSON.stringify(skills.slice(0, MAX_CUSTOM_SKILLS)))
+    localStorage.setItem(customKey(account), JSON.stringify(skills.slice(0, MAX_CUSTOM_SKILLS)))
   } catch {
     /* quota / private mode */
   }
 }
 
-export function listCustomSkills(): AiSkillDef[] {
-  return readCustomSkills()
+export function listCustomSkills(account: string): AiSkillDef[] {
+  return readCustomSkills(account)
 }
 
-export function allAiSkills(lang?: string): AiSkillDef[] {
-  return [...SKILL_SEEDS.map((s) => localizeSeed(s, lang)), ...listCustomSkills()]
+export function allAiSkills(account: string, lang?: string): AiSkillDef[] {
+  return [...SKILL_SEEDS.map((s) => localizeSeed(s, lang)), ...listCustomSkills(account)]
 }
 
 export function sanitizeCustomSkillInput(
@@ -334,12 +334,13 @@ export function sanitizeCustomSkillInput(
 }
 
 export function upsertCustomSkill(
+  account: string,
   input: CustomSkillInput & { id?: string },
   lang?: string,
 ): AiSkillDef | null {
   const clean = sanitizeCustomSkillInput(input, lang)
   if (!clean) return null
-  const existing = readCustomSkills()
+  const existing = readCustomSkills(account)
   if (input.id) {
     const idx = existing.findIndex((s) => s.id === input.id)
     if (idx >= 0) {
@@ -353,7 +354,7 @@ export function upsertCustomSkill(
       }
       const list = [...existing]
       list[idx] = next
-      writeCustomSkills(list)
+      writeCustomSkills(account, list)
       return next
     }
   }
@@ -366,15 +367,15 @@ export function upsertCustomSkill(
     group: 'custom',
     custom: true,
   }
-  writeCustomSkills([skill, ...existing])
+  writeCustomSkills(account, [skill, ...existing])
   return skill
 }
 
-export function deleteCustomSkill(id: string): boolean {
-  const existing = readCustomSkills()
+export function deleteCustomSkill(account: string, id: string): boolean {
+  const existing = readCustomSkills(account)
   const next = existing.filter((s) => s.id !== id)
   if (next.length === existing.length) return false
-  writeCustomSkills(next.map((s, i) => ({ ...s, code: `C${i + 1}` })))
+  writeCustomSkills(account, next.map((s, i) => ({ ...s, code: `C${i + 1}` })))
   return true
 }
 

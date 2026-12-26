@@ -28,6 +28,9 @@ func (l *Labels) Scan(value interface{}) error {
 		*l = nil
 		return nil
 	}
+	if s, ok := value.(string); ok {
+		return json.Unmarshal([]byte(s), l)
+	}
 	b, ok := value.([]byte)
 	if !ok {
 		return errors.New("type assertion to []byte failed")
@@ -46,7 +49,7 @@ type Cluster struct {
 	// --- Connection Information ---
 	// KubeconfigData stores the encrypted kubeconfig content itself, not the path
 	// This makes the application completely environment-independent with excellent portability
-	KubeconfigData []byte `gorm:"type:blob;not null" json:"-"`
+	KubeconfigData []byte `gorm:"not null" json:"-"`
 
 	// --- Metadata and Description ---
 	// Description is a detailed description of the cluster's purpose, location, etc.
@@ -74,27 +77,28 @@ type Cluster struct {
 
 // User represents a user in the system
 type User struct {
-	ID            uint       `gorm:"primaryKey" json:"id"`
-	Username      string     `gorm:"type:varchar(50);uniqueIndex;not null" json:"username"`
-	Email         string     `gorm:"type:varchar(100);uniqueIndex;not null" json:"email"`
-	PasswordHash  string     `gorm:"column:password;type:text;not null" json:"-"`
-	DisplayName   string     `gorm:"type:text" json:"display_name"`
-	AvatarURL     string     `gorm:"type:text" json:"avatar_url"`
-	IsActive      bool       `gorm:"default:true" json:"is_active"`
-	EmailVerified bool       `gorm:"default:false" json:"email_verified"`
+	AuthSource    string `gorm:"size:16" json:"auth_source,omitempty"`
+	ID            uint   `gorm:"primaryKey" json:"id"`
+	Username      string `gorm:"type:varchar(50);uniqueIndex;not null" json:"username"`
+	Email         string `gorm:"type:varchar(100);uniqueIndex;not null" json:"email"`
+	PasswordHash  string `gorm:"column:password;type:text;not null" json:"-"`
+	DisplayName   string `gorm:"type:text" json:"display_name"`
+	AvatarURL     string `gorm:"type:text" json:"avatar_url"`
+	IsActive      bool   `gorm:"default:true" json:"is_active"`
+	EmailVerified bool   `gorm:"default:false" json:"email_verified"`
 	// MustChangePassword forces the client to show a change-password gate after login.
-	MustChangePassword bool       `gorm:"default:false" json:"must_change_password"`
+	MustChangePassword bool `gorm:"default:false" json:"must_change_password"`
 	// TOTPSecret is the base32 authenticator secret. Empty means MFA is not enrolled.
-	TOTPSecret string `gorm:"type:text" json:"-"`
-	TOTPEnabled bool `gorm:"default:false" json:"totp_enabled"`
+	TOTPSecret  string `gorm:"type:text" json:"-"`
+	TOTPEnabled bool   `gorm:"default:false" json:"totp_enabled"`
 	// LDAPDN is set when the account is authenticated against a directory.
 	LDAPDN string `gorm:"type:text" json:"-"`
 	// WebAuthnID is the stable user handle for passkeys.
-	WebAuthnID string `gorm:"type:varchar(64)" json:"-"`
-	LastLoginAt        *time.Time `gorm:"column:last_login" json:"last_login_at"`
-	CreatedAt          time.Time  `json:"created_at"`
-	UpdatedAt          time.Time  `json:"updated_at"`
-	DeletedAt          *time.Time `gorm:"index" json:"-"`
+	WebAuthnID  string     `gorm:"type:varchar(64)" json:"-"`
+	LastLoginAt *time.Time `gorm:"column:last_login" json:"last_login_at"`
+	CreatedAt   time.Time  `json:"created_at"`
+	UpdatedAt   time.Time  `json:"updated_at"`
+	DeletedAt   *time.Time `gorm:"index" json:"-"`
 }
 
 // TableName specifies the table name for User model
@@ -114,12 +118,19 @@ func (u *User) HashPassword(password string) error {
 
 // CheckPassword verifies the provided password against the stored hash
 func (u *User) CheckPassword(password string) bool {
+	if u.AuthSource == "oidc" {
+		return false
+	}
 	err := bcrypt.CompareHashAndPassword([]byte(u.PasswordHash), []byte(password))
 	return err == nil
 }
 
 // BeforeCreate GORM hook to hash password before creating user
 func (u *User) BeforeCreate(tx *gorm.DB) error {
+	if u.AuthSource == "oidc" {
+		u.PasswordHash = "!"
+		return nil
+	}
 	// If PasswordHash doesn't start with $2a$, $2b$, or $2y$, assume it's a plain password that needs hashing
 	if len(u.PasswordHash) > 0 && !strings.HasPrefix(u.PasswordHash, "$2") {
 		return u.HashPassword(u.PasswordHash)
@@ -148,7 +159,7 @@ type UserRole struct {
 	ID         uint      `gorm:"primaryKey" json:"id"`
 	UserID     uint      `gorm:"not null;index" json:"user_id"`
 	RoleID     uint      `gorm:"not null;index" json:"role_id"`
-	AssignedBy uint      `json:"assigned_by"`
+	AssignedBy *uint     `json:"assigned_by,omitempty"`
 	AssignedAt time.Time `gorm:"default:CURRENT_TIMESTAMP" json:"assigned_at"`
 
 	// Foreign key relationships
@@ -185,6 +196,8 @@ func (OAuthProvider) TableName() string {
 
 // AuditLog represents audit log entries for security and compliance
 type AuditLog struct {
+	// Query-only flag for summaries. Never copied to the schema or a response.
+	Denied     bool      `gorm:"->;-:migration" json:"-"`
 	ID         uint      `gorm:"primaryKey" json:"id"`
 	UserID     *uint     `gorm:"index" json:"user_id"`
 	Action     string    `gorm:"type:varchar(100);not null;index" json:"action"`
@@ -280,11 +293,15 @@ func (Environment) TableName() string { return "environments" }
 // AccessGrant scopes a user to a cluster and optional namespace.
 // Empty Namespace means the whole cluster.
 type AccessGrant struct {
-	ID        uint      `gorm:"primaryKey" json:"id"`
-	UserID    uint      `gorm:"not null;uniqueIndex:idx_grant_user_scope" json:"user_id"`
-	ClusterID string    `gorm:"type:varchar(36);not null;uniqueIndex:idx_grant_user_scope" json:"cluster_id"`
-	Namespace string    `gorm:"type:varchar(253);not null;uniqueIndex:idx_grant_user_scope" json:"namespace"`
-	CreatedAt time.Time `json:"created_at"`
+	Source       string    `gorm:"-" json:"source,omitempty"`
+	ProjectID    string    `gorm:"-" json:"project_id,omitempty"`
+	NamespaceUID string    `gorm:"-" json:"-"`
+	ScopeRole    string    `gorm:"-" json:"scope_role,omitempty"`
+	ID           uint      `gorm:"primaryKey" json:"id"`
+	UserID       uint      `gorm:"not null;uniqueIndex:idx_grant_user_scope" json:"user_id"`
+	ClusterID    string    `gorm:"type:varchar(36);not null;uniqueIndex:idx_grant_user_scope" json:"cluster_id"`
+	Namespace    string    `gorm:"type:varchar(253);not null;uniqueIndex:idx_grant_user_scope" json:"namespace"`
+	CreatedAt    time.Time `json:"created_at"`
 }
 
 func (AccessGrant) TableName() string { return "access_grants" }

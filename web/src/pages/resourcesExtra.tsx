@@ -1,44 +1,12 @@
 import { useTranslation } from 'react-i18next'
-import { Link, useLocation } from 'react-router-dom'
+import { Link } from 'react-router-dom'
+import { ResourceName } from '@/components/ResourceName'
 import { Badge } from '@/components/ui'
-import { ResourceListPage, ageCell, createdCell } from '@/components/ResourceListPage'
-import {
-  listClusterResource,
-  listNamespacedResource,
-  metaName,
-  metaNamespace,
-} from '@/api/resources'
-import { useNamespace } from '@/store/namespace'
+import { AgeCell } from '@/components/AgeCell'
+import { ageCell, createdCell } from '@/components/resourceTimeColumns'
+import { ResourceListPage } from '@/components/ResourceListPage'
+import { metaNamespace } from '@/api/resources'
 import { useYamlModal } from '@/hooks/useYamlModal'
-
-function NameLink({
-  resource,
-  item,
-  namespaced = true,
-}: {
-  resource: string
-  item: any
-  namespaced?: boolean
-}) {
-  const location = useLocation()
-  const name = metaName(item)
-  const ns = metaNamespace(item)
-  const to = namespaced ? `/${resource}/${ns}/${name}` : `/${resource}/${name}`
-  return (
-    <Link
-      className="font-semibold text-cyan hover:underline"
-      to={to}
-      title={name}
-      state={{ from: `${location.pathname}${location.search}` }}
-    >
-      {name}
-    </Link>
-  )
-}
-
-function nameLink(resource: string, item: any, namespaced = true) {
-  return <NameLink resource={resource} item={item} namespaced={namespaced} />
-}
 
 /** Cell for a list of strings that can get long — truncate with a full-value tooltip. */
 function listCell(values: unknown[], max = 3) {
@@ -67,7 +35,6 @@ function ownerCell(item: any) {
 // --- Workloads ---
 
 export function ReplicaSetsPage() {
-  const { namespace } = useNamespace()
   const { yamlButton, yamlModal } = useYamlModal('replicasets', true)
   return (
     <>
@@ -75,13 +42,12 @@ export function ReplicaSetsPage() {
         titleKey="nav.replicasets"
         namespaced
         resourceKey="replicasets"
-        queryFn={() => listNamespacedResource(namespace, 'replicasets')}
         columns={[
-          { key: 'name', headerKey: 'common.name', render: (item) => nameLink('replicasets', item) },
+          { key: 'name', headerKey: 'common.name', render: (item) => <ResourceName resource="replicasets" item={item} /> },
           { key: 'ns', headerKey: 'common.namespace', render: (item) => metaNamespace(item) },
           {
             key: 'ready',
-            header: 'Ready',
+            headerKey: 'resourceColumns.ready',
             render: (item) => {
               const desired = item.spec?.replicas ?? 0
               const ready = item.status?.readyReplicas ?? 0
@@ -92,11 +58,11 @@ export function ReplicaSetsPage() {
               )
             },
           },
-          { key: 'current', header: 'Current', render: (item) => item.status?.replicas ?? 0 },
-          { key: 'owner', header: 'Owner', render: ownerCell },
+          { key: 'current', headerKey: 'resourceColumns.current', render: (item) => item.status?.replicas ?? 0 },
+          { key: 'owner', headerKey: 'resourceColumns.owner', render: ownerCell },
           {
             key: 'images',
-            header: 'Images',
+            headerKey: 'resourceColumns.images',
             render: (item) => listCell((item.spec?.template?.spec?.containers || []).map((c: any) => c.image), 2),
           },
           { key: 'age', headerKey: 'common.age', render: ageCell },
@@ -110,7 +76,6 @@ export function ReplicaSetsPage() {
 }
 
 export function ReplicationControllersPage() {
-  const { namespace } = useNamespace()
   const { yamlButton, yamlModal } = useYamlModal('replicationcontrollers', true)
   return (
     <>
@@ -118,17 +83,16 @@ export function ReplicationControllersPage() {
         titleKey="nav.replicationcontrollers"
         namespaced
         resourceKey="replicationcontrollers"
-        queryFn={() => listNamespacedResource(namespace, 'replicationcontrollers')}
         columns={[
           {
             key: 'name',
             headerKey: 'common.name',
-            render: (item) => nameLink('replicationcontrollers', item),
+            render: (item) => <ResourceName resource="replicationcontrollers" item={item} />,
           },
           { key: 'ns', headerKey: 'common.namespace', render: (item) => metaNamespace(item) },
           {
             key: 'ready',
-            header: 'Ready',
+            headerKey: 'resourceColumns.ready',
             render: (item) => {
               const desired = item.spec?.replicas ?? 0
               const ready = item.status?.readyReplicas ?? 0
@@ -139,7 +103,7 @@ export function ReplicationControllersPage() {
               )
             },
           },
-          { key: 'current', header: 'Current', render: (item) => item.status?.replicas ?? 0 },
+          { key: 'current', headerKey: 'resourceColumns.current', render: (item) => item.status?.replicas ?? 0 },
           { key: 'age', headerKey: 'common.age', render: ageCell },
           { key: 'created', headerKey: 'common.created', render: createdCell },
         ]}
@@ -151,7 +115,6 @@ export function ReplicationControllersPage() {
 }
 
 export function PodTemplatesPage() {
-  const { namespace } = useNamespace()
   const { yamlButton, yamlModal } = useYamlModal('podtemplates', true)
   return (
     <>
@@ -159,18 +122,17 @@ export function PodTemplatesPage() {
         titleKey="nav.podtemplates"
         namespaced
         resourceKey="podtemplates"
-        queryFn={() => listNamespacedResource(namespace, 'podtemplates')}
         columns={[
-          { key: 'name', headerKey: 'common.name', render: (item) => nameLink('podtemplates', item) },
+          { key: 'name', headerKey: 'common.name', render: (item) => <ResourceName resource="podtemplates" item={item} /> },
           { key: 'ns', headerKey: 'common.namespace', render: (item) => metaNamespace(item) },
           {
             key: 'containers',
-            header: 'Containers',
+            headerKey: 'resourceColumns.containers',
             render: (item) => listCell((item.template?.spec?.containers || []).map((c: any) => c.name)),
           },
           {
             key: 'images',
-            header: 'Images',
+            headerKey: 'resourceColumns.images',
             render: (item) => listCell((item.template?.spec?.containers || []).map((c: any) => c.image), 2),
           },
           { key: 'age', headerKey: 'common.age', render: ageCell },
@@ -186,7 +148,6 @@ export function PodTemplatesPage() {
 // --- Network ---
 
 export function EndpointsPage() {
-  const { namespace } = useNamespace()
   const { yamlButton, yamlModal } = useYamlModal('endpoints', true)
   return (
     <>
@@ -195,13 +156,12 @@ export function EndpointsPage() {
         namespaced
         resourceKey="endpoints"
         subtitleKey="resourcePages.endpoints.subtitle"
-        queryFn={() => listNamespacedResource(namespace, 'endpoints')}
         columns={[
-          { key: 'name', headerKey: 'common.name', render: (item) => nameLink('endpoints', item) },
+          { key: 'name', headerKey: 'common.name', render: (item) => <ResourceName resource="endpoints" item={item} /> },
           { key: 'ns', headerKey: 'common.namespace', render: (item) => metaNamespace(item) },
           {
             key: 'addresses',
-            header: 'Addresses',
+            headerKey: 'resourceColumns.addresses',
             render: (item) =>
               listCell(
                 (item.subsets || []).flatMap((s: any) => (s.addresses || []).map((a: any) => a.ip)),
@@ -210,7 +170,7 @@ export function EndpointsPage() {
           },
           {
             key: 'ports',
-            header: 'Ports',
+            headerKey: 'resourceColumns.ports',
             render: (item) =>
               listCell(
                 (item.subsets || []).flatMap((s: any) =>
@@ -221,7 +181,7 @@ export function EndpointsPage() {
           },
           {
             key: 'notready',
-            header: 'Not ready',
+            headerKey: 'resourceColumns.notReady',
             render: (item) => {
               const count = (item.subsets || []).reduce(
                 (sum: number, s: any) => sum + (s.notReadyAddresses || []).length,
@@ -241,7 +201,6 @@ export function EndpointsPage() {
 }
 
 export function EndpointSlicesPage() {
-  const { namespace } = useNamespace()
   const { yamlButton, yamlModal } = useYamlModal('endpointslices', true)
   return (
     <>
@@ -249,18 +208,17 @@ export function EndpointSlicesPage() {
         titleKey="nav.endpointslices"
         namespaced
         resourceKey="endpointslices"
-        queryFn={() => listNamespacedResource(namespace, 'endpointslices')}
         columns={[
-          { key: 'name', headerKey: 'common.name', render: (item) => nameLink('endpointslices', item) },
+          { key: 'name', headerKey: 'common.name', render: (item) => <ResourceName resource="endpointslices" item={item} /> },
           { key: 'ns', headerKey: 'common.namespace', render: (item) => metaNamespace(item) },
           {
             key: 'family',
-            header: 'Address type',
+            headerKey: 'resourceColumns.addressType',
             render: (item) => <Badge tone="neutral">{item.addressType || '-'}</Badge>,
           },
           {
             key: 'service',
-            header: 'Service',
+            headerKey: 'resourceColumns.service',
             render: (item) => {
               const svc = item.metadata?.labels?.['kubernetes.io/service-name']
               if (!svc) return '-'
@@ -274,7 +232,7 @@ export function EndpointSlicesPage() {
           },
           {
             key: 'endpoints',
-            header: 'Endpoints',
+            headerKey: 'resourceColumns.endpoints',
             render: (item) => {
               const eps = item.endpoints || []
               const ready = eps.filter((e: any) => e.conditions?.ready !== false).length
@@ -287,12 +245,12 @@ export function EndpointSlicesPage() {
           },
           {
             key: 'addresses',
-            header: 'Addresses',
+            headerKey: 'resourceColumns.addresses',
             render: (item) => listCell((item.endpoints || []).flatMap((e: any) => e.addresses || []), 3),
           },
           {
             key: 'ports',
-            header: 'Ports',
+            headerKey: 'resourceColumns.ports',
             render: (item) =>
               listCell((item.ports || []).map((p: any) => `${p.port}/${p.protocol || 'TCP'}`), 4),
           },
@@ -313,21 +271,20 @@ export function IngressClassesPage() {
       <ResourceListPage
         titleKey="nav.ingressclasses"
         resourceKey="ingressclasses"
-        queryFn={() => listClusterResource('ingressclasses')}
         columns={[
           {
             key: 'name',
             headerKey: 'common.name',
-            render: (item) => nameLink('ingressclasses', item, false),
+            render: (item) => <ResourceName resource="ingressclasses" item={item} namespaced={false} />,
           },
           {
             key: 'controller',
-            header: 'Controller',
+            headerKey: 'resourceColumns.controller',
             render: (item) => <span className="font-mono text-xs">{item.spec?.controller || '-'}</span>,
           },
           {
             key: 'params',
-            header: 'Parameters',
+            headerKey: 'resourceColumns.parameters',
             render: (item) => {
               const p = item.spec?.parameters
               if (!p) return '-'
@@ -336,7 +293,7 @@ export function IngressClassesPage() {
           },
           {
             key: 'default',
-            header: 'Default',
+            headerKey: 'resourceColumns.default',
             render: (item) =>
               item.metadata?.annotations?.['ingressclass.kubernetes.io/is-default-class'] === 'true' ? (
                 <Badge tone="ok">{t('common.yes')}</Badge>
@@ -355,6 +312,7 @@ export function IngressClassesPage() {
 }
 
 export function ServiceCIDRsPage() {
+  const { t } = useTranslation()
   const { yamlButton, yamlModal } = useYamlModal('servicecidrs', false)
   return (
     <>
@@ -362,20 +320,19 @@ export function ServiceCIDRsPage() {
         titleKey="nav.servicecidrs"
         resourceKey="servicecidrs"
         subtitleKey="resourcePages.serviceCidrs.subtitle"
-        queryFn={() => listClusterResource('servicecidrs')}
         columns={[
-          { key: 'name', headerKey: 'common.name', render: (item) => nameLink('servicecidrs', item, false) },
+          { key: 'name', headerKey: 'common.name', render: (item) => <ResourceName resource="servicecidrs" item={item} namespaced={false} /> },
           {
             key: 'cidrs',
-            header: 'CIDRs',
+            headerKey: 'resourceColumns.cidrs',
             render: (item) => listCell(item.spec?.cidrs || [], 4),
           },
           {
             key: 'ready',
-            header: 'Ready',
+            headerKey: 'resourceColumns.ready',
             render: (item) => {
               const cond = (item.status?.conditions || []).find((c: any) => c.type === 'Ready')
-              if (!cond) return <Badge tone="neutral">Unknown</Badge>
+              if (!cond) return <Badge tone="neutral">{t('resourceList.unknown')}</Badge>
               return <Badge tone={cond.status === 'True' ? 'ok' : 'warn'}>{cond.status}</Badge>
             },
           },
@@ -399,17 +356,16 @@ export function PriorityClassesPage() {
       <ResourceListPage
         titleKey="nav.priorityclasses"
         resourceKey="priorityclasses"
-        queryFn={() => listClusterResource('priorityclasses')}
         columns={[
-          { key: 'name', headerKey: 'common.name', render: (item) => nameLink('priorityclasses', item, false) },
+          { key: 'name', headerKey: 'common.name', render: (item) => <ResourceName resource="priorityclasses" item={item} namespaced={false} /> },
           {
             key: 'value',
-            header: 'Value',
+            headerKey: 'resourceColumns.value',
             render: (item) => <span className="font-mono text-xs">{item.value ?? '-'}</span>,
           },
           {
             key: 'global',
-            header: 'Global default',
+            headerKey: 'resourceColumns.globalDefault',
             render: (item) =>
               item.globalDefault ? (
                 <Badge tone="accent">{t('common.yes')}</Badge>
@@ -419,12 +375,12 @@ export function PriorityClassesPage() {
           },
           {
             key: 'preemption',
-            header: 'Preemption',
+            headerKey: 'resourceColumns.preemption',
             render: (item) => item.preemptionPolicy || 'PreemptLowerPriority',
           },
           {
             key: 'desc',
-            header: 'Description',
+            headerKey: 'resourceColumns.description',
             render: (item) => (
               <span className="text-xs" title={item.description || ''}>
                 {item.description || '-'}
@@ -447,17 +403,16 @@ export function RuntimeClassesPage() {
       <ResourceListPage
         titleKey="nav.runtimeclasses"
         resourceKey="runtimeclasses"
-        queryFn={() => listClusterResource('runtimeclasses')}
         columns={[
-          { key: 'name', headerKey: 'common.name', render: (item) => nameLink('runtimeclasses', item, false) },
+          { key: 'name', headerKey: 'common.name', render: (item) => <ResourceName resource="runtimeclasses" item={item} namespaced={false} /> },
           {
             key: 'handler',
-            header: 'Handler',
+            headerKey: 'resourceColumns.handler',
             render: (item) => <span className="font-mono text-xs">{item.handler || '-'}</span>,
           },
           {
             key: 'nodeSelector',
-            header: 'Node selector',
+            headerKey: 'resourceColumns.nodeSelector',
             render: (item) =>
               listCell(
                 Object.entries(item.scheduling?.nodeSelector || {}).map(([k, v]) => `${k}=${v}`),
@@ -466,7 +421,7 @@ export function RuntimeClassesPage() {
           },
           {
             key: 'tolerations',
-            header: 'Tolerations',
+            headerKey: 'resourceColumns.tolerations',
             render: (item) => (item.scheduling?.tolerations || []).length || 0,
           },
           { key: 'age', headerKey: 'common.age', render: ageCell },
@@ -480,7 +435,6 @@ export function RuntimeClassesPage() {
 }
 
 export function LeasesPage() {
-  const { namespace } = useNamespace()
   const { yamlButton, yamlModal } = useYamlModal('leases', true)
   return (
     <>
@@ -489,13 +443,12 @@ export function LeasesPage() {
         namespaced
         resourceKey="leases"
         subtitleKey="resourcePages.leases.subtitle"
-        queryFn={() => listNamespacedResource(namespace, 'leases')}
         columns={[
-          { key: 'name', headerKey: 'common.name', render: (item) => nameLink('leases', item) },
+          { key: 'name', headerKey: 'common.name', render: (item) => <ResourceName resource="leases" item={item} /> },
           { key: 'ns', headerKey: 'common.namespace', render: (item) => metaNamespace(item) },
           {
             key: 'holder',
-            header: 'Holder',
+            headerKey: 'resourceColumns.holder',
             render: (item) => (
               <span className="font-mono text-xs" title={item.spec?.holderIdentity || ''}>
                 {item.spec?.holderIdentity || '-'}
@@ -504,14 +457,14 @@ export function LeasesPage() {
           },
           {
             key: 'duration',
-            header: 'Lease duration',
+            headerKey: 'resourceColumns.leaseDuration',
             render: (item) =>
               item.spec?.leaseDurationSeconds != null ? `${item.spec.leaseDurationSeconds}s` : '-',
           },
           {
             key: 'renew',
-            header: 'Renewed',
-            render: (item) => <AgeOrDash value={item.spec?.renewTime} />,
+            headerKey: 'resourceColumns.renewed',
+            render: (item) => <AgeCell value={item.spec?.renewTime} />,
           },
           { key: 'age', headerKey: 'common.age', render: ageCell },
         ]}
@@ -522,32 +475,19 @@ export function LeasesPage() {
   )
 }
 
-function AgeOrDash({ value }: { value?: string }) {
-  const { t } = useTranslation()
-  if (!value) return <>-</>
-  const ms = Date.now() - new Date(value).getTime()
-  if (Number.isNaN(ms)) return <>-</>
-  const secs = Math.max(0, Math.round(ms / 1000))
-  const mins = Math.round(secs / 60)
-  const hours = Math.round(mins / 60)
-  // Unit suffixes stay kubectl-style (s/m/h); only the surrounding phrasing is translated.
-  const age = secs < 60 ? `${secs}s` : mins < 60 ? `${mins}m` : `${hours}h`
-  return <span className="font-mono text-xs">{t('resourcePages.leases.renewedAgo', { age })}</span>
-}
-
 // --- Admission control ---
 
 function webhookColumns(resource: string) {
   return [
-    { key: 'name', headerKey: 'common.name', render: (item: any) => nameLink(resource, item, false) },
+    { key: 'name', headerKey: 'common.name', render: (item: any) => <ResourceName resource={resource} item={item} namespaced={false} /> },
     {
       key: 'webhooks',
-      header: 'Webhooks',
+      headerKey: 'resourceColumns.webhooks',
       render: (item: any) => (item.webhooks || []).length,
     },
     {
       key: 'targets',
-      header: 'Services',
+      headerKey: 'resourceColumns.services',
       render: (item: any) =>
         listCell(
           (item.webhooks || []).map((w: any) =>
@@ -560,7 +500,7 @@ function webhookColumns(resource: string) {
     },
     {
       key: 'failurePolicy',
-      header: 'Failure policy',
+      headerKey: 'resourceColumns.failurePolicy',
       render: (item: any) => {
         const policies = Array.from(
           new Set((item.webhooks || []).map((w: any) => w.failurePolicy || 'Fail')),
@@ -573,7 +513,7 @@ function webhookColumns(resource: string) {
     },
     {
       key: 'resources',
-      header: 'Rules',
+      headerKey: 'resourceColumns.rules',
       render: (item: any) =>
         listCell(
           (item.webhooks || []).flatMap((w: any) =>
@@ -591,9 +531,8 @@ export function MutatingWebhooksPage() {
   return (
     <>
       <ResourceListPage
-        title="MutatingWebhookConfigurations"
+        titleKey="nav.mutatingwebhooks"
         resourceKey="mutatingwebhookconfigurations"
-        queryFn={() => listClusterResource('mutatingwebhookconfigurations')}
         columns={webhookColumns('mutatingwebhookconfigurations')}
         actions={(item) => yamlButton(item)}
       />
@@ -607,9 +546,8 @@ export function ValidatingWebhooksPage() {
   return (
     <>
       <ResourceListPage
-        title="ValidatingWebhookConfigurations"
+        titleKey="nav.validatingwebhooks"
         resourceKey="validatingwebhookconfigurations"
-        queryFn={() => listClusterResource('validatingwebhookconfigurations')}
         columns={webhookColumns('validatingwebhookconfigurations')}
         actions={(item) => yamlButton(item)}
       />
@@ -628,17 +566,16 @@ export function VolumeAttachmentsPage() {
       <ResourceListPage
         titleKey="nav.volumeattachments"
         resourceKey="volumeattachments"
-        queryFn={() => listClusterResource('volumeattachments')}
         columns={[
-          { key: 'name', headerKey: 'common.name', render: (item) => nameLink('volumeattachments', item, false) },
+          { key: 'name', headerKey: 'common.name', render: (item) => <ResourceName resource="volumeattachments" item={item} namespaced={false} /> },
           {
             key: 'attacher',
-            header: 'Attacher',
+            headerKey: 'resourceColumns.attacher',
             render: (item) => <span className="font-mono text-xs">{item.spec?.attacher || '-'}</span>,
           },
           {
             key: 'pv',
-            header: 'PersistentVolume',
+            headerKey: 'resourceColumns.persistentVolume',
             render: (item) => {
               const pv = item.spec?.source?.persistentVolumeName
               if (!pv) return '-'
@@ -651,7 +588,7 @@ export function VolumeAttachmentsPage() {
           },
           {
             key: 'node',
-            header: 'Node',
+            headerKey: 'resourceColumns.node',
             render: (item) => {
               const node = item.spec?.nodeName
               if (!node) return '-'
@@ -664,7 +601,7 @@ export function VolumeAttachmentsPage() {
           },
           {
             key: 'attached',
-            header: 'Attached',
+            headerKey: 'resourceColumns.attached',
             render: (item) =>
               item.status?.attached ? (
                 <Badge tone="ok">{t('common.yes')}</Badge>
@@ -689,12 +626,11 @@ export function CSIDriversPage() {
       <ResourceListPage
         titleKey="nav.csidrivers"
         resourceKey="csidrivers"
-        queryFn={() => listClusterResource('csidrivers')}
         columns={[
-          { key: 'name', headerKey: 'common.name', render: (item) => nameLink('csidrivers', item, false) },
+          { key: 'name', headerKey: 'common.name', render: (item) => <ResourceName resource="csidrivers" item={item} namespaced={false} /> },
           {
             key: 'attach',
-            header: 'Attach required',
+            headerKey: 'resourceColumns.attachRequired',
             render: (item) =>
               item.spec?.attachRequired ? (
                 <Badge tone="accent">{t('common.yes')}</Badge>
@@ -704,17 +640,17 @@ export function CSIDriversPage() {
           },
           {
             key: 'podinfo',
-            header: 'Pod info on mount',
+            headerKey: 'resourceColumns.podInfoOnMount',
             render: (item) => (item.spec?.podInfoOnMount ? t('common.yes') : t('common.no')),
           },
           {
             key: 'modes',
-            header: 'Volume modes',
+            headerKey: 'resourceColumns.volumeModes',
             render: (item) => listCell(item.spec?.volumeLifecycleModes || [], 2),
           },
           {
             key: 'fsgroup',
-            header: 'FS group policy',
+            headerKey: 'resourceColumns.fSGroupPolicy',
             render: (item) => item.spec?.fsGroupPolicy || '-',
           },
           { key: 'age', headerKey: 'common.age', render: ageCell },
@@ -727,40 +663,36 @@ export function CSIDriversPage() {
 }
 
 export function CSINodesPage() {
+  const { t } = useTranslation()
   const { yamlButton, yamlModal } = useYamlModal('csinodes', false)
   return (
     <>
       <ResourceListPage
         titleKey="nav.csinodes"
         resourceKey="csinodes"
-        queryFn={() => listClusterResource('csinodes')}
         columns={[
           {
             key: 'name',
             headerKey: 'common.name',
-            render: (item) => (
-              <Link
-                className="font-semibold text-cyan hover:underline"
-                to={`/nodes/${metaName(item)}`}
-                title={metaName(item)}
-              >
-                {metaName(item)}
-              </Link>
-            ),
+            render: (item) => <>
+              {<ResourceName resource="csinodes" item={item} namespaced={false} />}
+              <Link className="ml-2 shrink-0 text-xs text-text-dim hover:text-cyan"
+                to={'/nodes/' + encodeURIComponent(item.metadata.name)}>{t('resourceColumns.node')}</Link>
+            </>,
           },
           {
             key: 'drivers',
-            header: 'Drivers',
+            headerKey: 'resourceColumns.drivers',
             render: (item) => listCell((item.spec?.drivers || []).map((d: any) => d.name), 2),
           },
           {
             key: 'nodeIds',
-            header: 'Node IDs',
+            headerKey: 'resourceColumns.nodeIDs',
             render: (item) => listCell((item.spec?.drivers || []).map((d: any) => d.nodeID), 2),
           },
           {
             key: 'maxVolumes',
-            header: 'Max volumes',
+            headerKey: 'resourceColumns.maxVolumes',
             render: (item) =>
               listCell(
                 (item.spec?.drivers || [])

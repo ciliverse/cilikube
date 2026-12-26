@@ -49,12 +49,12 @@ export async function listPods(namespace: string) {
   return data.items || []
 }
 
-export async function listEvents(params?: { namespace?: string; limit?: number }) {
-  return apiGet<{ events: any[]; total: number }>('/api/v1/events', params)
+export async function listEvents(params?: { namespace?: string; limit?: number; type?: string; clusterId?: string }, signal?: AbortSignal) {
+  return apiGet<{ events: any[]; total: number }>('/api/v1/events', params, signal)
 }
 
-export async function getNodeMetrics() {
-  return apiGet<{ nodes: any[]; total: number }>('/api/v1/nodes/metrics')
+export async function getNodeMetrics(clusterId?: string, signal?: AbortSignal) {
+  return apiGet<{ nodes: any[]; total: number }>('/api/v1/nodes/metrics', { clusterId }, signal)
 }
 
 export type PodMetricsItem = {
@@ -79,38 +79,72 @@ export type PodMetricsItem = {
   timestamp?: string
 }
 
-export async function getPodMetrics(namespace?: string) {
-  return apiGet<{
+export async function getPodMetrics(namespace?: string, keys?: string[], clusterId?: string, signal?: AbortSignal) {
+  // Kubernetes names can be hundreds of bytes. Keep each request below
+  // common proxy request-line limits, including URL encoding and cluster ID.
+  const chunks: string[][] = [[]]
+  let bytes = 0
+  for (const key of keys || []) {
+    const length = encodeURIComponent(key).length + 3
+    if (bytes + length > 5600) {
+      chunks.push([])
+      bytes = 0
+    }
+    chunks[chunks.length - 1].push(key)
+    bytes += length
+  }
+  const read = (selection?: string[]) => apiGet<{
     pods: PodMetricsItem[]
     total: number
     available: boolean
     message?: string
-  }>('/api/v1/pods/metrics', namespace ? { namespace } : undefined)
+  }>('/api/v1/pods/metrics', { namespace, clusterId, keys: selection?.join(',') }, signal)
+  if (chunks.length === 1) return read(keys)
+  const combined = await read(chunks[0])
+  for (const chunk of chunks.slice(1)) {
+    if (!combined.available) return combined
+    const result = await read(chunk)
+    if (!result.available) return result
+    combined.pods.push(...result.pods)
+  }
+  combined.total = combined.pods.length
+  return combined
 }
 
 export async function getMonitoringDashboard() {
   return apiGet<any>('/api/v1/monitoring/dashboard')
 }
 
-export async function getPrometheusStatus() {
+export async function getPrometheusStatus(clusterId: string) {
   return apiGet<{
     enabled: boolean
     url: string
     healthy: boolean
     mode?: string
     error?: string
-  }>('/api/v1/prometheus/status')
+  }>('/api/v1/prometheus/status', { clusterId })
 }
 
-export async function getSummary() {
-  try {
-    return await apiGet<any>('/api/v1/summary/resources')
-  } catch {
-    return null
-  }
+export function getSummary(clusterId: string, signal: AbortSignal) {
+  return apiGet<Record<string, number | null>>('/api/v1/summary/resources', { clusterId }, signal)
+}
+
+export type ClusterCapabilities = {
+  clusterId: string
+  collectedAt: string
+  checks: Array<{ key: string; state: 'ready' | 'unavailable' | 'unconfigured' | 'noData' | 'missing' | 'forbidden' | 'demo' }>
+}
+
+export function getCapabilities(clusterId: string, signal: AbortSignal) {
+  return apiGet<ClusterCapabilities>('/api/v1/monitoring/capabilities', { clusterId }, signal)
 }
 
 export type FleetClusterCard = {
+  collected_at?: string
+  pods_truncated?: boolean
+  events_truncated?: boolean
+  partial?: boolean
+  forbidden?: boolean
   id: string
   name: string
   server?: string
@@ -133,8 +167,15 @@ export type FleetSummary = {
   clusters: FleetClusterCard[]
 }
 
-export async function getFleetSummary() {
-  return apiGet<FleetSummary>('/api/v1/clusters/fleet-summary')
+export async function getFleetCard(clusterId: string, signal: AbortSignal) {
+  const result = await apiGet<FleetSummary>('/api/v1/clusters/fleet-summary', { clusterId }, signal)
+  const card = result.clusters.find(item => item.id === clusterId)
+  if (!card) throw new Error('Cluster unavailable')
+  return card
+}
+
+export async function getFleetSummary(signal?: AbortSignal) {
+  return apiGet<FleetSummary>('/api/v1/clusters/fleet-summary', undefined, signal)
 }
 
 export async function getObjectEvents(kind: string, name: string, namespace?: string) {
@@ -148,6 +189,7 @@ export async function prometheusQuery(query: string) {
 }
 
 export async function prometheusQueryRange(params: {
+  clusterId: string
   query: string
   start: string | Date
   end: string | Date
@@ -156,6 +198,7 @@ export async function prometheusQueryRange(params: {
   const start = typeof params.start === 'string' ? params.start : params.start.toISOString()
   const end = typeof params.end === 'string' ? params.end : params.end.toISOString()
   return apiGet<any>('/api/v1/prometheus/query_range', {
+    clusterId: params.clusterId,
     query: params.query,
     start,
     end,

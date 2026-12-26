@@ -10,6 +10,9 @@ export type EnvironmentItem = {
 }
 
 export type AccessGrant = {
+  source?: string
+  project_id?: string
+  scope_role?: string
   id: number
   user_id: number
   cluster_id: string

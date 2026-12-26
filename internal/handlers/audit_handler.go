@@ -3,6 +3,7 @@ package handlers
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -12,6 +13,7 @@ import (
 	"github.com/ciliverse/cilikube/internal/store"
 	"github.com/ciliverse/cilikube/pkg/geoip"
 	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
 )
 
 // auditLogView is the admin UI payload: parsed details + IP region.
@@ -43,14 +45,51 @@ type auditLogView struct {
 	ISP        string `json:"isp,omitempty"`
 }
 
+// Older API events may contain a raw request body or query string. Suppress
+// them at every read boundary without rewriting historical database records.
+func publicAuditDetails(log *store.AuditLog) map[string]interface{} {
+	var details map[string]interface{}
+	if json.Unmarshal([]byte(log.Details), &details) != nil || details == nil {
+		return map[string]interface{}{}
+	}
+	delete(details, "request_body")
+	delete(details, "query")
+	delete(details, "session_id")
+	if path, ok := details["path"].(string); ok {
+		path, _, _ = strings.Cut(path, "?")
+		if before, _, proxy := strings.Cut(path, "/proxy/"); proxy {
+			path = before + "/proxy/*"
+		}
+		if strings.HasPrefix(path, "/api/v1/auth/sessions/") {
+			path = "/api/v1/auth/sessions/*"
+		}
+		details["path"] = path
+	}
+	return details
+}
+
+// Session lifecycle events used to use the actual session as resource_id.
+func publicResourceID(log *store.AuditLog) string {
+	if log.Resource == "session" || strings.HasPrefix(log.Action, "session_") {
+		return ""
+	}
+	return log.ResourceID
+}
+
+// The profile and security endpoints expose details as a JSON string.
+func publicAuditLog(log *store.AuditLog) store.AuditLog {
+	out := *log
+	out.ResourceID = publicResourceID(log)
+	data, _ := json.Marshal(publicAuditDetails(log))
+	out.Details = string(data)
+	return out
+}
+
 func toAuditLogView(log *store.AuditLog) auditLogView {
 	if log == nil {
 		return auditLogView{}
 	}
-	details := map[string]interface{}{}
-	if strings.TrimSpace(log.Details) != "" {
-		_ = json.Unmarshal([]byte(log.Details), &details)
-	}
+	details := publicAuditDetails(log)
 	username, _ := details["username"].(string)
 	path, _ := details["path"].(string)
 	method, _ := details["method"].(string)
@@ -95,7 +134,7 @@ func toAuditLogView(log *store.AuditLog) auditLogView {
 		Username:   username,
 		Action:     log.Action,
 		Resource:   log.Resource,
-		ResourceID: log.ResourceID,
+		ResourceID: publicResourceID(log),
 		IPAddress:  ip,
 		UserAgent:  ua,
 		Details:    details,
@@ -143,41 +182,11 @@ func NewAuditHandler(auditService *service.AuditService) *AuditHandler {
 	}
 }
 
-// GetAuditLogs gets audit logs with pagination and filtering
-// @Summary Get audit logs
-// @Description Get audit logs with optional filtering by user, action, and time range
-// @Tags Audit
-// @Accept json
-// @Produce json
-// @Security BearerAuth
-// @Param page query int false "Page number" default(1)
-// @Param page_size query int false "Page size" default(20)
-// @Param user_id query int false "Filter by user ID"
-// @Param action query string false "Filter by action"
-// @Param start_time query string false "Start time (RFC3339 format)"
-// @Param end_time query string false "End time (RFC3339 format)"
-// @Success 200 {object} map[string]interface{}
-// @Failure 400 {object} map[string]interface{}
-// @Failure 401 {object} map[string]interface{}
-// @Failure 403 {object} map[string]interface{}
-// @Router /api/v1/audit/logs [get]
-func (h *AuditHandler) GetAuditLogs(c *gin.Context) {
-	page, _ := strconv.Atoi(c.DefaultQuery("page", "1"))
-	pageSize, _ := strconv.Atoi(c.DefaultQuery("page_size", "20"))
+func auditQuery(c *gin.Context) (store.AuditLogQuery, bool) {
 	userIDStr := c.Query("user_id")
 	action := c.Query("action")
 	startTimeStr := c.Query("start_time")
 	endTimeStr := c.Query("end_time")
-
-	if page <= 0 {
-		page = 1
-	}
-	if pageSize <= 0 || pageSize > 100 {
-		pageSize = 20
-	}
-
-	offset := (page - 1) * pageSize
-
 	var startTime, endTime *time.Time
 	if startTimeStr != "" {
 		t, parseErr := time.Parse(time.RFC3339, startTimeStr)
@@ -186,7 +195,7 @@ func (h *AuditHandler) GetAuditLogs(c *gin.Context) {
 				"code":    400,
 				"message": "Invalid start_time format. Use RFC3339 format.",
 			})
-			return
+			return store.AuditLogQuery{}, false
 		}
 		startTime = &t
 	}
@@ -197,17 +206,45 @@ func (h *AuditHandler) GetAuditLogs(c *gin.Context) {
 				"code":    400,
 				"message": "Invalid end_time format. Use RFC3339 format.",
 			})
-			return
+			return store.AuditLogQuery{}, false
 		}
 		endTime = &t
 	}
 
+	if startTime != nil && endTime != nil && startTime.After(*endTime) {
+		c.JSON(400, gin.H{"code": 400, "message": "invalid audit time range"})
+		return store.AuditLogQuery{}, false
+	}
+	approvalID := c.Query("approval_id")
+	if approvalID != "" && uuid.Validate(approvalID) != nil {
+		c.JSON(400, gin.H{"code": 400, "message": "invalid approval ID"})
+		return store.AuditLogQuery{}, false
+	}
+	batchID := c.Query("batch_id")
+	if batchID != "" && (len(batchID) != 36 || uuid.Validate(batchID) != nil) {
+		c.JSON(400, gin.H{"code": 400, "message": "invalid batch ID"})
+		return store.AuditLogQuery{}, false
+	}
 	q := store.AuditLogQuery{
+		ClusterID: c.Query("cluster_id"), Namespace: c.Query("namespace"), ObjectUID: c.Query("object_uid"),
+		ApprovalID: approvalID, BatchID: batchID,
 		Action:    action,
 		StartTime: startTime,
 		EndTime:   endTime,
-		Offset:    offset,
-		Limit:     pageSize,
+	}
+	for _, id := range []string{q.ClusterID, q.Namespace, q.ObjectUID, q.Action} {
+		if len(id) > 253 || strings.ContainsAny(id, "\r\n\x00") || strings.TrimSpace(id) != id {
+			c.JSON(400, gin.H{"code": 400, "message": "invalid audit target"})
+			return store.AuditLogQuery{}, false
+		}
+	}
+	if value, supplied := c.GetQuery("denials_only"); supplied {
+		denialsOnly, err := strconv.ParseBool(value)
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"code": 400, "message": "invalid denials_only flag"})
+			return store.AuditLogQuery{}, false
+		}
+		q.DenialsOnly = denialsOnly
 	}
 	if userIDStr != "" {
 		userID, parseErr := strconv.ParseUint(userIDStr, 10, 32)
@@ -216,11 +253,68 @@ func (h *AuditHandler) GetAuditLogs(c *gin.Context) {
 				"code":    400,
 				"message": "Invalid user_id format",
 			})
-			return
+			return store.AuditLogQuery{}, false
 		}
 		uid := uint(userID)
 		q.UserID = &uid
 	}
+
+	return q, true
+}
+
+func publicAuditEvents(events []*store.AuditLog) []*store.AuditLog {
+	safe := make([]*store.AuditLog, len(events))
+	for i, row := range events {
+		log := publicAuditLog(row)
+		safe[i] = &log
+	}
+	return safe
+}
+
+// GetAuditLogs gets audit logs with pagination and filtering
+// @Summary Get audit logs
+// @Description Get audit logs with optional filtering by user, action, and time range
+// @Tags Audit
+// @Accept json
+// @Produce json
+// @Security BearerAuth
+// @Param cluster_id query string false "Recorded cluster ID"
+// @Param namespace query string false "Recorded namespace"
+// @Param object_uid query string false "Kubernetes object UID"
+// @Param approval_id query string false "Approval UUID"
+// @Param batch_id query string false "Batch UUID"
+// @Param page query int false "Page number" default(1)
+// @Param page_size query int false "Page size" default(20)
+// @Param user_id query int false "Filter by user ID"
+// @Param denials_only query bool false "Permission denials and forbidden API requests"
+// @Param action query string false "Filter by action"
+// @Param start_time query string false "Start time (RFC3339 format)"
+// @Param end_time query string false "End time (RFC3339 format)"
+// @Success 200 {object} map[string]interface{}
+// @Failure 400 {object} map[string]interface{}
+// @Failure 401 {object} map[string]interface{}
+// @Failure 403 {object} map[string]interface{}
+// @Router /api/v1/audit/logs [get]
+func (h *AuditHandler) GetAuditLogs(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
+	page, _ := strconv.Atoi(c.DefaultQuery("page", "1"))
+	pageSize, _ := strconv.Atoi(c.DefaultQuery("page_size", "20"))
+	if page <= 0 {
+		page = 1
+	}
+	if pageSize <= 0 || pageSize > 100 {
+		pageSize = 20
+	}
+
+	if page > math.MaxInt/pageSize {
+		c.JSON(400, gin.H{"code": 400, "message": "invalid audit page"})
+		return
+	}
+	q, ok := auditQuery(c)
+	if !ok {
+		return
+	}
+	q.Offset, q.Limit = (page-1)*pageSize, pageSize
 
 	rawLogs, total, err := h.auditService.QueryAuditLogs(q)
 
@@ -260,57 +354,32 @@ func (h *AuditHandler) GetAuditLogs(c *gin.Context) {
 // @Param start_time query string true "Start time (RFC3339 format)"
 // @Param end_time query string true "End time (RFC3339 format)"
 // @Param user_id query int false "Filter by user ID"
+// @Param denials_only query bool false "Permission denials and forbidden API requests"
+// @Param summary_only query bool false "Skip event payloads"
 // @Success 200 {object} service.AuditReport
 // @Failure 400 {object} map[string]interface{}
 // @Failure 401 {object} map[string]interface{}
 // @Failure 403 {object} map[string]interface{}
 // @Router /api/v1/audit/report [get]
 func (h *AuditHandler) GetAuditReport(c *gin.Context) {
-	startTimeStr := c.Query("start_time")
-	endTimeStr := c.Query("end_time")
-	userIDStr := c.Query("user_id")
-
-	if startTimeStr == "" || endTimeStr == "" {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"code":    400,
-			"message": "start_time and end_time are required",
-		})
+	c.Header("Cache-Control", "no-store")
+	q, ok := auditQuery(c)
+	if !ok {
 		return
 	}
-
-	startTime, err := time.Parse(time.RFC3339, startTimeStr)
-	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"code":    400,
-			"message": "Invalid start_time format. Use RFC3339 format.",
-		})
+	if q.StartTime == nil || q.EndTime == nil {
+		c.JSON(http.StatusBadRequest, gin.H{"code": 400, "message": "start_time and end_time are required"})
 		return
 	}
-
-	endTime, err := time.Parse(time.RFC3339, endTimeStr)
-	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"code":    400,
-			"message": "Invalid end_time format. Use RFC3339 format.",
-		})
-		return
-	}
-
-	var userID *uint
-	if userIDStr != "" {
-		uid, err := strconv.ParseUint(userIDStr, 10, 32)
+	if value, supplied := c.GetQuery("summary_only"); supplied {
+		summaryOnly, err := strconv.ParseBool(value)
 		if err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{
-				"code":    400,
-				"message": "Invalid user_id format",
-			})
+			c.JSON(http.StatusBadRequest, gin.H{"code": 400, "message": "invalid summary_only flag"})
 			return
 		}
-		uidUint := uint(uid)
-		userID = &uidUint
+		q.SummaryOnly = summaryOnly
 	}
-
-	report, err := h.auditService.GetAuditReport(startTime, endTime, userID)
+	report, err := h.auditService.QueryAuditReport(q)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{
 			"code":    500,
@@ -319,6 +388,7 @@ func (h *AuditHandler) GetAuditReport(c *gin.Context) {
 		return
 	}
 
+	report.Events = publicAuditEvents(report.Events)
 	c.JSON(http.StatusOK, gin.H{
 		"code":    200,
 		"message": "Report generated successfully",
@@ -342,6 +412,7 @@ func (h *AuditHandler) GetAuditReport(c *gin.Context) {
 // @Failure 403 {object} map[string]interface{}
 // @Router /api/v1/audit/metrics [get]
 func (h *AuditHandler) GetSecurityMetrics(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
 	startTimeStr := c.Query("start_time")
 	endTimeStr := c.Query("end_time")
 
@@ -405,6 +476,7 @@ func (h *AuditHandler) GetSecurityMetrics(c *gin.Context) {
 // @Success 200 {object} service.GeoStats
 // @Router /api/v1/audit/geo [get]
 func (h *AuditHandler) GetGeoStats(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
 	startTimeStr := c.Query("start_time")
 	endTimeStr := c.Query("end_time")
 	if startTimeStr == "" || endTimeStr == "" {
@@ -526,6 +598,7 @@ func (h *AuditHandler) GetUserActivity(c *gin.Context) {
 		return
 	}
 
+	report.Events = publicAuditEvents(report.Events)
 	c.JSON(http.StatusOK, gin.H{
 		"code":    200,
 		"message": "User activity retrieved successfully",
@@ -591,6 +664,7 @@ func (h *AuditHandler) GetSystemActivity(c *gin.Context) {
 		return
 	}
 
+	report.Events = publicAuditEvents(report.Events)
 	c.JSON(http.StatusOK, gin.H{
 		"code":    200,
 		"message": "System activity retrieved successfully",

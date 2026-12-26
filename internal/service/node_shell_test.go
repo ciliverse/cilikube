@@ -1,6 +1,24 @@
 package service
 
-import "testing"
+import (
+	"testing"
+
+	corev1 "k8s.io/api/core/v1"
+)
+
+func TestPodWaitReason(t *testing.T) {
+	pod := &corev1.Pod{}
+	pod.Status.ContainerStatuses = []corev1.ContainerStatus{{
+		Name: "shell",
+		State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{
+			Reason:  "ImagePullBackOff",
+			Message: "busybox:1.36 not found",
+		}},
+	}}
+	if got := podWaitReason(pod); got != "ImagePullBackOff: busybox:1.36 not found" {
+		t.Fatalf("reason = %q", got)
+	}
+}
 
 func TestBuildNodeShellPod(t *testing.T) {
 	pod, err := BuildNodeShellPod("worker-a", "")

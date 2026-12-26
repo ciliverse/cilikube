@@ -3,11 +3,14 @@ package service
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/ciliverse/cilikube/internal/models"
 	"github.com/ciliverse/cilikube/internal/store"
 )
+
+var ErrRoleSync = errors.New("account saved but permission synchronization failed")
 
 // RoleService provides role management functionality
 type RoleService struct {
@@ -29,6 +32,9 @@ func (s *RoleService) SetPermissionService(permissionService *PermissionService)
 
 // CreateRole creates a new role
 func (s *RoleService) CreateRole(req *models.CreateRoleRequest) (*models.RoleResponse, error) {
+	if err := validateLogicalPermissions(req.Permissions); err != nil {
+		return nil, err
+	}
 	// Check if role name already exists
 	_, err := s.store.GetRoleByName(req.Name)
 	if err == nil {
@@ -63,6 +69,9 @@ func (s *RoleService) CreateRole(req *models.CreateRoleRequest) (*models.RoleRes
 
 // UpdateRole updates an existing role
 func (s *RoleService) UpdateRole(roleID uint, req *models.UpdateRoleRequest) (*models.RoleResponse, error) {
+	if err := validateLogicalPermissions(req.Permissions); err != nil {
+		return nil, err
+	}
 	// Get existing role
 	role, err := s.store.GetRoleByID(roleID)
 	if err != nil {
@@ -240,179 +249,163 @@ func (s *RoleService) SyncPermissions(userID uint) error {
 	return s.permissionService.SyncUserRoles(userID)
 }
 
-// AssignRoleToUser assigns a role to a user
-func (s *RoleService) AssignRoleToUser(userID, roleID uint, assignedBy uint) error {
-	// Check if user exists
-	user, err := s.store.GetUserByID(userID)
-	if err != nil {
-		return errors.New("user not found")
-	}
-
-	// Check if role exists
-	role, err := s.store.GetRoleByID(roleID)
-	if err != nil {
-		return errors.New("role not found")
-	}
-
-	if err := ValidateRoleChange(user.Username, role.Name, true); err != nil {
-		return err
-	}
-
-	// Check if user already has this role
-	hasRole, err := s.store.HasRole(userID, roleID)
-	if err != nil {
-		return fmt.Errorf("failed to check existing role: %w", err)
-	}
-
-	if hasRole {
-		return nil // Already assigned, no error
-	}
-
-	// Assign role
-	if err := s.store.AssignRole(userID, roleID); err != nil {
-		return fmt.Errorf("failed to assign role: %w", err)
-	}
-
-	// Sync user roles with Casbin if permission service is available
-	if s.permissionService != nil {
-		if err := s.permissionService.SyncUserRoles(userID); err != nil {
-			// Log error but don't fail the operation
-			fmt.Printf("Failed to sync user roles with Casbin: %v\n", err)
-		}
-	}
-
-	// Create audit log
-	s.createAuditLog(&assignedBy, "role_assign", "user_role", fmt.Sprintf("%d_%d", userID, roleID), "", "",
-		fmt.Sprintf("Role '%s' assigned to user %d", role.Name, userID))
-
-	return nil
+// Apply single-role operations to the same snapshot as a full replacement.
+// The store will reject a racing edit instead of overwriting the other admin.
+func (s *RoleService) AssignRoleToUser(userID, roleID, actor uint) error {
+	return s.changeRoles(userID, actor, nil, func(current []uint) ([]uint, error) {
+		return append(current, roleID), nil
+	})
 }
 
-// RemoveRoleFromUser removes a role from a user
-func (s *RoleService) RemoveRoleFromUser(userID, roleID uint, removedBy uint) error {
-	// Check if user exists
-	user, err := s.store.GetUserByID(userID)
-	if err != nil {
-		return errors.New("user not found")
-	}
-
-	// Check if role exists
-	role, err := s.store.GetRoleByID(roleID)
-	if err != nil {
-		return errors.New("role not found")
-	}
-
-	if err := ValidateRoleChange(user.Username, role.Name, false); err != nil {
-		return err
-	}
-
-	// Check if user has this role
-	hasRole, err := s.store.HasRole(userID, roleID)
-	if err != nil {
-		return fmt.Errorf("failed to check existing role: %w", err)
-	}
-
-	if !hasRole {
-		return errors.New("user does not have this role")
-	}
-
-	// Remove role
-	if err := s.store.RemoveRole(userID, roleID); err != nil {
-		return fmt.Errorf("failed to remove role: %w", err)
-	}
-
-	// Sync user roles with Casbin if permission service is available
-	if s.permissionService != nil {
-		if err := s.permissionService.SyncUserRoles(userID); err != nil {
-			// Log error but don't fail the operation
-			fmt.Printf("Failed to sync user roles with Casbin: %v\n", err)
+func (s *RoleService) RemoveRoleFromUser(userID, roleID, actor uint) error {
+	return s.changeRoles(userID, actor, nil, func(current []uint) ([]uint, error) {
+		if !slices.Contains(current, roleID) {
+			return nil, errors.New("user does not have this role")
 		}
-	}
-
-	// Create audit log
-	s.createAuditLog(&removedBy, "role_remove", "user_role", fmt.Sprintf("%d_%d", userID, roleID), "", "",
-		fmt.Sprintf("Role '%s' removed from user %d", role.Name, userID))
-
-	return nil
+		return slices.DeleteFunc(current, func(id uint) bool { return id == roleID }), nil
+	})
 }
 
-// AssignRolesToUser assigns multiple roles to a user (replaces existing roles)
-func (s *RoleService) AssignRolesToUser(userID uint, roleIDs []uint, assignedBy uint) error {
-	// Check if user exists
+func (s *RoleService) AssignRolesToUser(userID uint, roleIDs []uint, actor uint) error {
+	return s.changeRoles(userID, actor, nil, func([]uint) ([]uint, error) { return roleIDs, nil })
+}
+
+// resolveRoleNames validates the entire selection before creating an account
+// or changing its profile. Avoid loading every member of each selected role.
+func resolveRoleNames(db store.RoleStore, username string, names []string) ([]*store.Role, error) {
+	roles, err := db.ListRoles()
+	if err != nil {
+		return nil, errors.New("could not read available roles")
+	}
+	byName := make(map[string]*store.Role, len(roles))
+	for _, role := range roles {
+		byName[role.Name] = role
+	}
+	selected := make([]*store.Role, 0, len(names))
+	for _, name := range names {
+		if err := ValidateRoleChange(username, name, true); err != nil {
+			return nil, err
+		}
+		role, found := byName[name]
+		if !found {
+			return nil, errors.New("unknown role")
+		}
+		if role == nil {
+			return nil, errors.New("duplicate role")
+		}
+		byName[name] = nil
+		selected = append(selected, role)
+	}
+	return selected, nil
+}
+
+func roleIDs(roles []*store.Role) []uint {
+	ids := make([]uint, len(roles))
+	for i, role := range roles {
+		ids[i] = role.ID
+	}
+	return ids
+}
+
+func (s *RoleService) UpdateUserWithRoles(userID, actor uint, req *models.UpdateUserRequest) error {
+	if req == nil || len(req.Roles) == 0 {
+		return errors.New("role selection required")
+	}
+	return s.changeRoles(userID, actor, req, nil)
+}
+
+func (s *RoleService) changeRoles(userID, actor uint, req *models.UpdateUserRequest, edit func([]uint) ([]uint, error)) error {
 	user, err := s.store.GetUserByID(userID)
 	if err != nil {
 		return errors.New("user not found")
+	}
+	if user.AuthSource == "oidc" {
+		return errors.New("roles are managed by OIDC group mappings")
 	}
 	if IsProtectedUsername(user.Username) {
 		return fmt.Errorf("cannot change roles for protected account %q", user.Username)
 	}
-
-	// Validate all roles exist and are allowed for this user
-	for _, roleID := range roleIDs {
-		role, err := s.store.GetRoleByID(roleID)
-		if err != nil {
-			return fmt.Errorf("role with ID %d not found", roleID)
+	current, err := s.store.GetUserRoles(userID)
+	if err != nil {
+		return fmt.Errorf("failed to get current user roles: %w", err)
+	}
+	before := roleIDs(current)
+	change := store.RoleChange{UserID: userID, Actor: actor, Before: before}
+	var next []uint
+	statusChanged := false
+	if req == nil {
+		next, err = edit(slices.Clone(before))
+	} else {
+		if req.ExpectedUpdatedAt != nil && !req.ExpectedUpdatedAt.Equal(user.UpdatedAt) {
+			return store.ErrRoleConflict
+		}
+		if req.ExpectedRoles != nil {
+			known := make([]string, len(current))
+			for i, role := range current {
+				known[i] = role.Name
+			}
+			slices.Sort(known)
+			expected := slices.Clone(req.ExpectedRoles)
+			slices.Sort(expected)
+			if !slices.Equal(expected, known) {
+				return store.ErrRoleConflict
+			}
+		}
+		selected, resolveErr := resolveRoleNames(s.store, user.Username, req.Roles)
+		if resolveErr != nil {
+			return resolveErr
+		}
+		next = roleIDs(selected)
+		user.Email, user.DisplayName = req.Email, req.DisplayName
+		if req.AvatarURL != nil {
+			user.AvatarURL = *req.AvatarURL
+		}
+		if req.IsActive != nil {
+			statusChanged = user.IsActive != *req.IsActive
+			user.IsActive = *req.IsActive
+		}
+		change.Profile = user
+	}
+	if err != nil {
+		return err
+	}
+	added := make(map[uint]*store.Role)
+	for _, id := range next {
+		if slices.Contains(before, id) || added[id] != nil {
+			continue
+		}
+		role, err := s.store.GetRoleByID(id)
+		if err != nil || id == 0 {
+			return fmt.Errorf("role with ID %d not found", id)
 		}
 		if err := ValidateRoleChange(user.Username, role.Name, true); err != nil {
 			return err
 		}
+		added[id] = role
 	}
-
-	// Get current user roles
-	currentRoles, err := s.store.GetUserRoles(userID)
-	if err != nil {
-		return fmt.Errorf("failed to get current user roles: %w", err)
+	change.After = next
+	if err := s.store.ChangeUserRoles(change); err != nil {
+		return err
 	}
-
-	// Create maps for easier comparison
-	currentRoleIDs := make(map[uint]bool)
-	for _, role := range currentRoles {
-		currentRoleIDs[role.ID] = true
+	if req != nil {
+		s.createAuditLog(&actor, "profile_update", "user", fmt.Sprint(userID), "", "", "User profile updated")
+		if statusChanged {
+			s.createAuditLog(&actor, "user_status_change", "user", fmt.Sprint(userID), "", "", fmt.Sprintf("Active: %t", user.IsActive))
+		}
 	}
-
-	newRoleIDs := make(map[uint]bool)
-	for _, roleID := range roleIDs {
-		newRoleIDs[roleID] = true
-	}
-
-	// Remove roles that are no longer assigned
-	for _, role := range currentRoles {
-		if !newRoleIDs[role.ID] {
-			if err := s.store.RemoveRole(userID, role.ID); err != nil {
-				return fmt.Errorf("failed to remove role %d: %w", role.ID, err)
-			}
-			// Create audit log for removal
-			s.createAuditLog(&assignedBy, "role_remove", "user_role", fmt.Sprintf("%d_%d", userID, role.ID), "", "",
+	for _, role := range current {
+		if !slices.Contains(next, role.ID) {
+			s.createAuditLog(&actor, "role_remove", "user_role", fmt.Sprintf("%d_%d", userID, role.ID), "", "",
 				fmt.Sprintf("Role '%s' removed from user %d", role.Name, userID))
 		}
 	}
-
-	// Add new roles
-	for _, roleID := range roleIDs {
-		if !currentRoleIDs[roleID] {
-			if err := s.store.AssignRole(userID, roleID); err != nil {
-				return fmt.Errorf("failed to assign role %d: %w", roleID, err)
-			}
-			// Get role name for audit log
-			role, _ := s.store.GetRoleByID(roleID)
-			roleName := fmt.Sprintf("%d", roleID)
-			if role != nil {
-				roleName = role.Name
-			}
-			// Create audit log for assignment
-			s.createAuditLog(&assignedBy, "role_assign", "user_role", fmt.Sprintf("%d_%d", userID, roleID), "", "",
-				fmt.Sprintf("Role '%s' assigned to user %d", roleName, userID))
-		}
+	for _, role := range added {
+		s.createAuditLog(&actor, "role_assign", "user_role", fmt.Sprintf("%d_%d", userID, role.ID), "", "",
+			fmt.Sprintf("Role '%s' assigned to user %d", role.Name, userID))
 	}
-
-	// Sync user roles with Casbin if permission service is available
-	if s.permissionService != nil {
-		if err := s.permissionService.SyncUserRoles(userID); err != nil {
-			// Log error but don't fail the operation
-			fmt.Printf("Failed to sync user roles with Casbin: %v\n", err)
-		}
+	if err := s.SyncPermissions(userID); err != nil {
+		return fmt.Errorf("%w: %w", ErrRoleSync, err)
 	}
-
 	return nil
 }
 
@@ -559,7 +552,7 @@ func (s *RoleService) createAuditLog(userID *uint, action, resource, resourceID,
 		ResourceID: resourceID,
 		IPAddress:  ipAddress,
 		UserAgent:  userAgent,
-		Details:    details,
+		Details:    auditDetailsJSON(details),
 	}
 
 	// Don't fail the main operation if audit logging fails

@@ -4,7 +4,7 @@ app:
 backend:
   image:
     repository: ghcr.io/ciliverse/cilikube
-    tag: v1.7.0
+    tag: v1.8.0
     pullPolicy: IfNotPresent
   replicas: 1
   service:
@@ -20,7 +20,7 @@ backend:
 frontend:
   image:
     repository: ghcr.io/ciliverse/cilikube-web
-    tag: v1.7.0
+    tag: v1.8.0
     pullPolicy: IfNotPresent
   replicas: 1
   service:
@@ -33,13 +33,38 @@ frontend:
       cpu: 200m
       memory: 256Mi
 
+# Single replica + SQLite by default. See values-prod.yaml before scaling.
+highAvailability: false
+database:
+  type: sqlite
+  host: ""
+  port: 5432
+  username: cilikube
+  database: cilikube
+  # CILIKUBE_POSTGRES_PASSWORD. Mount a private root CA by setting caSecret (key ca.crt).
+  existingSecret: ""
+  caSecret: ""
+
 persistence:
+  accessMode: ReadWriteOnce
   enabled: true
   size: 5Gi
   storageClass: ""
 
 rbac:
   create: true
+  # Extra read permissions for the chart's service account, disabled by default.
+  # These settings have no effect on credentials for imported clusters.
+  readDiagnostics: false
+  readArgoApplications: false
+  readCompliance: false
+  readVolumeSnapshots: false
+  # Includes read access. Requires a CSI driver and snapshot controller.
+  createVolumeSnapshots: false
+  # Velero resources are scoped to this namespace. Drills can move data.
+  veleroNamespace: velero
+  readVolumeRecovery: false
+  manageVolumeRecovery: false
 
 ingress:
   enabled: false
@@ -51,6 +76,7 @@ config:
   jwtExpire: 24h0m0s
 
 secrets:
+  existingSecret: ""
   # REQUIRED in release: JWT >=16 chars; encryptionKey exactly 32 chars. Known defaults are refused at startup.
   jwtSecret: REPLACE_WITH_STRONG_JWT_SECRET
   encryptionKey: REPLACE_WITH_32_CHAR_ENC_KEY!!
@@ -60,3 +86,45 @@ autoscaling:
   minReplicas: 1
   maxReplicas: 3
   targetCPUUtilizationPercentage: 80
+
+# Exact kube-system image -> { min: '1.35', max: '1.36' } after operator verification.
+addonRanges: {}
+
+# Each URL must serve only its own cluster. Example values in the cost guide.
+opencost:
+  allocationURLs: {}
+  namespaceProjects: {}
+
+# The optional Secret contains CILIKUBE_LOKI_TOKENS (a JSON map by cluster ID).
+loki:
+  sources: {}
+  existingSecret: ""
+
+prometheus:
+  enabled: false
+  url: ""
+  clusterURLs: {}
+  timeout: 15s
+
+# Disabled until explicitly configured. Review eligible rows before pruning.
+audit:
+  retentionDays: 90
+  autoPrune: false
+  # Secret keys CILIKUBE_AUDIT_WEBHOOK_URL and optional CILIKUBE_AUDIT_WEBHOOK_TOKEN.
+  existingSecret: ""
+
+# Register the exact console callback /login/oidc/callback before enabling.
+# Supply CILIKUBE_OIDC_CLIENT_SECRET via existingSecret, and optionally
+# CILIKUBE_OIDC_REVOKE_TOKEN for authenticated lifecycle notifications.
+oidc:
+  enabled: false
+  name: OpenID Connect
+  issuer: ""
+  clientId: ""
+  redirectUrl: ""
+  publicClient: false
+  existingSecret: ""
+  sessionMinutes: 15
+  groupsClaim: groups
+  scopes: [openid, profile, groups]
+  endpointOrigins: []

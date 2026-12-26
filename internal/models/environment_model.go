@@ -28,11 +28,14 @@ type AccessGrantRequest struct {
 }
 
 type AccessSnapshot struct {
-	Unrestricted bool                   `json:"unrestricted"`
-	Grants       []AccessGrantResponse  `json:"grants"`
+	Unrestricted bool                  `json:"unrestricted"`
+	Grants       []AccessGrantResponse `json:"grants"`
 }
 
 type AccessGrantResponse struct {
+	Source    string `json:"source,omitempty"`
+	ProjectID string `json:"project_id,omitempty"`
+	ScopeRole string `json:"scope_role,omitempty"`
 	ID        uint   `json:"id"`
 	UserID    uint   `json:"user_id"`
 	ClusterID string `json:"cluster_id"`

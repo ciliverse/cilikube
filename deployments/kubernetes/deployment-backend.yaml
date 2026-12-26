@@ -8,6 +8,8 @@ metadata:
     app.kubernetes.io/component: backend
 spec:
   replicas: 1
+  strategy:
+    type: Recreate
   selector:
     matchLabels:
       app.kubernetes.io/name: cilikube
@@ -18,10 +20,12 @@ spec:
         app.kubernetes.io/name: cilikube
         app.kubernetes.io/component: backend
     spec:
+      securityContext:
+        fsGroup: 1001
       serviceAccountName: cilikube
       containers:
         - name: backend
-          image: ghcr.io/ciliverse/cilikube:v1.7.0
+          image: ghcr.io/ciliverse/cilikube:v1.8.0
           imagePullPolicy: IfNotPresent
           args: ["--config", "/app/configs/config.yaml"]
           ports:
@@ -50,13 +54,14 @@ spec:
               mountPath: /app/data
           livenessProbe:
             httpGet:
-              path: /health
+              path: /live
               port: http
             initialDelaySeconds: 20
             periodSeconds: 30
           readinessProbe:
+            timeoutSeconds: 3
             httpGet:
-              path: /health
+              path: /ready
               port: http
             initialDelaySeconds: 10
             periodSeconds: 10

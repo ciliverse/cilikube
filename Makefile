@@ -1,13 +1,20 @@
 OUT_DIR := output
 BINARY_NAME := cilikube
-VERSION := $(shell git describe --tags --always --dirty)
-BUILD_TIME := $(shell date -u '+%Y-%m-%d_%H:%M:%S')
-LDFLAGS := -ldflags "-X main.Version=$(VERSION) -X main.BuildTime=$(BUILD_TIME) -w -s"
+VERSION := $(shell cat VERSION)
+GIT_COMMIT := $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)
+BUILD_TIME := $(shell date -u '+%Y-%m-%dT%H:%M:%SZ')
+LDFLAGS := -ldflags "-X github.com/ciliverse/cilikube.BuildVersion=$(VERSION) -X github.com/ciliverse/cilikube.BuildTime=$(BUILD_TIME) -X github.com/ciliverse/cilikube.GitCommit=$(GIT_COMMIT) -w -s"
 
-.PHONY: build run build-linux build-mac build-windows build-all test lint clean dev web-dev web-build docker help
+.PHONY: check-version sync-version update-dependencies build run build-linux build-mac build-windows build-all test test-integration test-ha test-db-recovery lint clean dev web-dev web-build docker help
 
 # 默认目标
 all: build
+
+check-version:
+	node scripts/version.mjs
+
+sync-version:
+	node scripts/version.mjs --write
 
 # 更新依赖
 update-dependencies:
@@ -16,9 +23,9 @@ update-dependencies:
 	go mod download
 
 # 开发环境构建
-build: clean update-dependencies
+build:
 	@echo "Building $(BINARY_NAME)..."
-	go build $(LDFLAGS) -o $(OUT_DIR)/$(BINARY_NAME) cmd/server/main.go
+	go build $(LDFLAGS) -o "$(OUT_DIR)/$(BINARY_NAME)" cmd/server/main.go
 
 # 开发环境运行
 dev: build
@@ -42,14 +49,27 @@ run: build
 # 清理构建文件
 clean:
 	@echo "Cleaning build artifacts..."
-	rm -rf $(OUT_DIR)
-	go clean -cache
+	rm -f -- "$(OUT_DIR)/$(BINARY_NAME)" "$(OUT_DIR)/$(BINARY_NAME)-linux-amd64" \
+		"$(OUT_DIR)/$(BINARY_NAME)-darwin-amd64" "$(OUT_DIR)/$(BINARY_NAME)-darwin-arm64" \
+		"$(OUT_DIR)/$(BINARY_NAME)-windows-amd64.exe"
 
 # 运行测试
 test:
 	@echo "Running tests..."
 	go test -v -race -coverprofile=coverage.out ./...
 	go tool cover -html=coverage.out -o coverage.html
+
+# Disposable etcd, two API servers, a production web build and Chromium.
+test-ha:
+	CILIKUBE_TEST_HA=1 $(MAKE) test-integration
+
+test-db-recovery:
+	web/node_modules/.bin/oxlint --deny-warnings tests/integration/*.mjs
+	bash tests/integration/run.sh --db-recovery
+
+test-integration:
+	web/node_modules/.bin/oxlint --deny-warnings tests/integration/*.mjs
+	bash tests/integration/run.sh
 
 # 运行基准测试
 bench:
@@ -95,7 +115,7 @@ build-all: build-linux build-mac build-windows
 # Docker 构建
 docker:
 	@echo "Building Docker image..."
-	docker build -t cilikube:$(VERSION) .
+	docker build -t cilikube:v$(VERSION) .
 	docker build -t cilikube:latest .
 
 # Docker 运行
@@ -118,15 +138,21 @@ docs:
 # 帮助信息
 help:
 	@echo "Available targets:"
+	@echo "  check-version  - Verify package versions and image tags against VERSION"
+	@echo "  sync-version   - Update package versions and image tags from VERSION"
+	@echo "  update-dependencies - Tidy and download Go dependencies"
 	@echo "  build          - Build the application"
 	@echo "  dev            - Build and run in development mode"
 	@echo "  run            - Build and run in production mode"
 	@echo "  test           - Run tests with coverage"
+	@echo "  test-ha          - Include PostgreSQL multi-replica tests (requires local postgres:16-alpine image)"
+	@echo "  test-db-recovery - Rehearse restore to a private PostgreSQL database with seeded HA data"
+	@echo "  test-integration - Run isolated cluster and browser tests (see tests/integration/README.md)"
 	@echo "  bench          - Run benchmarks"
 	@echo "  lint           - Run code linters"
 	@echo "  fmt            - Format code"
 	@echo "  security       - Run security checks"
-	@echo "  clean          - Clean build artifacts"
+	@echo "  clean          - Remove CiliKube binaries only, preserving other files and the Go cache"
 	@echo "  build-all      - Build for all platforms"
 	@echo "  docker         - Build Docker image"
 	@echo "  docker-run     - Run Docker container"

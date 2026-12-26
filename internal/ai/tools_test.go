@@ -5,8 +5,40 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/require"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes/fake"
+
 	"github.com/ciliverse/cilikube/pkg/k8s"
 )
+
+func TestAIConfigSummaryOmitsKeysValuesAndMetadataCopies(t *testing.T) {
+	meta := metav1.ObjectMeta{
+		Namespace: "shop", Name: "settings", Labels: map[string]string{"label": "private-label"},
+		Annotations:   map[string]string{"kubectl.kubernetes.io/last-applied-configuration": "private-copy"},
+		ManagedFields: []metav1.ManagedFieldsEntry{{Manager: "private-manager"}},
+	}
+	client := &k8s.Client{Clientset: fake.NewSimpleClientset(
+		&corev1.Secret{ObjectMeta: meta, Data: map[string][]byte{"private-key": []byte("private")},
+			StringData: map[string]string{"extra": "private-text"}},
+		&corev1.ConfigMap{ObjectMeta: meta, Data: map[string]string{"private-key": "private-text"},
+			BinaryData: map[string][]byte{"extra": []byte("private")}},
+		&corev1.Pod{ObjectMeta: meta},
+	)}
+	for _, kind := range []string{"Secret", "ConfigMap", "Pod"} {
+		res, err := executeTool(context.Background(), client, nil, "get_resource", map[string]interface{}{
+			"kind": kind, "name": meta.Name, "namespace": meta.Namespace,
+		}, "en")
+		require.NoError(t, err)
+		if kind != "Pod" {
+			require.YAMLEq(t, "kind: "+kind+"\nmetadata:\n  name: settings\n  namespace: shop\nentryCount: 2\n", res.Text)
+		}
+		for _, ref := range res.Resources {
+			require.Contains(t, []string{"", "logs"}, ref.Console)
+		}
+	}
+}
 
 func TestListPodsPhasesClusterWideIgnoresDefaultTrap(t *testing.T) {
 	client := k8s.NewShowcaseClientAt(

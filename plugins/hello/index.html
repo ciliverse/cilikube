@@ -1,19 +1,35 @@
 <!doctype html>
 <html>
-  <body style="font-family: sans-serif; background: transparent; color: inherit; line-height: 1.5">
-    <p>Hello plugin. This page is loaded from <code>plugins/hello</code>.</p>
-    <p id="ctx"></p>
+  <head>
+    <meta charset="utf-8" />
+    <style>
+      body { margin: 0; padding: 18px; font: 14px/1.6 system-ui, sans-serif }
+      h1 { font-size: 17px; margin: 0 }
+      p { opacity: .78 }
+      dl { margin: 16px 0; display: grid; gap: 8px }
+      dt { font-size: 12px; opacity: .75 }
+      dd { font-family: ui-monospace, monospace; margin: 0; overflow-wrap: anywhere }
+    </style>
+  </head>
+  <body>
+    <h1 id="title"></h1>
+    <p id="help"></p>
+    <dl id="ctx"></dl>
     <script>
-      const q = new URLSearchParams(location.search)
-      const bits = ['clusterId', 'namespace', 'name', 'resource']
-        .map((key) => {
-          const value = q.get(key)
-          return value ? key + '=' + value : ''
-        })
-        .filter(Boolean)
-      document.getElementById('ctx').textContent = bits.length
-        ? bits.join(' · ')
-        : 'Open a Pod to see this plugin with the resource name filled in.'
+      const zh = document.documentElement.lang === 'zh'
+      const ctx = window.cilikube || {}
+      document.getElementById('title').textContent = zh ? '插件可见的上下文' : 'Context available to this plugin'
+      document.getElementById('help').textContent = ctx.name
+        ? (zh ? '此示例只显示当前目标的坐标。' : 'This sample receives only the current target identifiers.')
+        : (zh ? '从 Pod 详情页打开示例，可查看资源名称和命名空间。' : 'Open a Pod to see this plugin with the resource name and namespace.')
+      for (const [key, label] of [['clusterId', '集群 ID'], ['resource', '资源'], ['namespace', '命名空间'], ['name', '名称']]) {
+        if (!ctx[key]) continue
+        const dt = document.createElement('dt')
+        const dd = document.createElement('dd')
+        dt.textContent = zh ? label : key
+        dd.textContent = ctx[key]
+        document.getElementById('ctx').append(dt, dd)
+      }
     </script>
   </body>
 </html>

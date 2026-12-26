@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/ciliverse/cilikube/configs"
+	"github.com/ciliverse/cilikube/pkg/k8s"
 )
 
 // PrometheusService queries an external Prometheus server via its HTTP API.
@@ -23,13 +24,45 @@ type PrometheusService struct {
 
 func NewPrometheusService(config *configs.Config) *PrometheusService {
 	timeout := 15 * time.Second
-	if config != nil && config.Prometheus.Timeout > 0 {
-		timeout = config.Prometheus.Timeout
+	if cfg := config.PrometheusSnapshot(); cfg.Timeout > 0 {
+		timeout = cfg.Timeout
 	}
 	return &PrometheusService{
 		config: config,
 		client: &http.Client{Timeout: timeout},
 	}
+}
+
+// ForCluster binds instant, range, AI and topology queries to one configured
+// endpoint. Never reuse the global URL across multiple registered clusters.
+func (s *PrometheusService) ForCluster(id string, manager *k8s.ClusterManager) *PrometheusService {
+	if s == nil {
+		return nil
+	}
+	var clusters []k8s.ClusterInfoResponse
+	if manager != nil {
+		clusters = manager.ListClusterInfo()
+	}
+	return s.scoped(id, clusters)
+}
+
+func (s *PrometheusService) scoped(id string, clusters []k8s.ClusterInfoResponse) *PrometheusService {
+	cfg := s.config.PrometheusSnapshot()
+	registered := false
+	for _, cluster := range clusters {
+		if id != "" && cluster.ID == id {
+			registered = true
+			break
+		}
+	}
+	if len(cfg.ClusterURLs) > 0 || len(clusters) != 1 {
+		cfg.URL = cfg.ClusterURLs[id]
+	}
+	if !registered {
+		cfg.URL = ""
+	}
+	cfg.ClusterURLs = nil
+	return NewPrometheusService(&configs.Config{Prometheus: cfg})
 }
 
 func (s *PrometheusService) Enabled() bool {
@@ -140,6 +173,15 @@ func (s *PrometheusService) GetStatus(ctx context.Context) (map[string]interface
 	}, nil
 }
 
+type prometheusHTTPError struct {
+	code int
+	body string
+}
+
+func (e *prometheusHTTPError) Error() string {
+	return fmt.Sprintf("prometheus returned status %d: %s", e.code, e.body)
+}
+
 func (s *PrometheusService) doGet(ctx context.Context, path string, params url.Values) (*PromQueryResult, error) {
 	base := strings.TrimRight(s.config.Prometheus.URL, "/")
 	if !strings.HasPrefix(path, "/") {
@@ -166,7 +208,7 @@ func (s *PrometheusService) doGet(ctx context.Context, path string, params url.V
 		return nil, fmt.Errorf("failed to read prometheus response: %w", err)
 	}
 	if resp.StatusCode >= 400 {
-		return nil, fmt.Errorf("prometheus returned status %d: %s", resp.StatusCode, string(body))
+		return nil, &prometheusHTTPError{resp.StatusCode, string(body)}
 	}
 
 	var result PromQueryResult

@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from 'react'
-import type { NavGroup } from './definitions'
+import { migrateNavGroupIds, type NavGroup } from './definitions'
 
 const NAV_PREFS_STORAGE_KEY = 'cilikube_nav_prefs'
 
@@ -46,10 +46,15 @@ function parse(raw: string | null): NavPrefs {
         if (list.length) itemOrder[group] = list
       }
     }
+    const itemOrderMigrated = { ...itemOrder }
+    if (itemOrderMigrated['nav.cluster'] && !itemOrderMigrated['nav.clusterInfo']) {
+      itemOrderMigrated['nav.clusterInfo'] = itemOrderMigrated['nav.cluster']
+    }
+    delete itemOrderMigrated['nav.cluster']
     return {
-      groupOrder: strings(parsed.groupOrder),
-      itemOrder,
-      hiddenGroups: strings(parsed.hiddenGroups),
+      groupOrder: migrateNavGroupIds(strings(parsed.groupOrder)),
+      itemOrder: itemOrderMigrated,
+      hiddenGroups: migrateNavGroupIds(strings(parsed.hiddenGroups)),
       hiddenItems: strings(parsed.hiddenItems),
     }
   } catch {

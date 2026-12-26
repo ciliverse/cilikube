@@ -88,9 +88,9 @@ func (s *OAuthService) ListPublicProviders() map[string]interface{} {
 				"auth_url":     authURL,
 			},
 		},
-		"allow_registration":  s.config.OAuth.AllowRegistration && !k8s.IsShowcase(),
-		"auto_link_accounts":  s.config.OAuth.AutoLinkAccounts && !k8s.IsShowcase(),
-		"default_oauth_role":  "viewer",
+		"allow_registration": s.config.OAuth.AllowRegistration && !k8s.IsShowcase(),
+		"auto_link_accounts": s.config.OAuth.AutoLinkAccounts && !k8s.IsShowcase(),
+		"default_oauth_role": "viewer",
 	}
 }
 
@@ -142,6 +142,9 @@ func (s *OAuthService) LoginWithOAuth(provider, code, ipAddress, userAgent strin
 	if s.config.OAuth.AutoLinkAccounts && userInfo.Email != "" {
 		existingUser, emailErr := s.store.GetUserByEmail(userInfo.Email)
 		if emailErr == nil {
+			if existingUser.AuthSource == "oidc" || IsProtectedUsername(existingUser.Username) {
+				return nil, errors.New("automatic account linking is unavailable for this account")
+			}
 			return s.linkOAuthToExistingUser(existingUser, provider, userInfo, tokenResp, ipAddress, userAgent)
 		}
 	}
@@ -158,6 +161,10 @@ func (s *OAuthService) LoginWithOAuth(provider, code, ipAddress, userAgent strin
 func (s *OAuthService) LinkAccount(userID uint, provider, code string) error {
 	if k8s.IsShowcase() {
 		return errors.New("OAuth account linking is disabled in showcase mode")
+	}
+	account, err := s.store.GetUserByID(userID)
+	if err != nil || account.AuthSource == "oidc" {
+		return errors.New("OAuth account linking unavailable")
 	}
 	// Exchange code for token
 	tokenResp, err := s.ExchangeToken(provider, code)
@@ -403,7 +410,7 @@ func (s *OAuthService) loginExistingOAuthUser(oauthProvider *store.OAuthProvider
 	}
 
 	// Check if user is active
-	if !storeUser.IsActive {
+	if !storeUser.IsActive || storeUser.AuthSource == "oidc" {
 		return nil, errors.New("account is disabled")
 	}
 
@@ -426,25 +433,12 @@ func (s *OAuthService) loginExistingOAuthUser(oauthProvider *store.OAuthProvider
 	// Update last login time
 	now := time.Now()
 	storeUser.LastLoginAt = &now
-	if err := s.store.UpdateUser(storeUser); err != nil {
-		// Log error but don't fail login
-		fmt.Printf("Failed to update last login time: %v\n", err)
+	if err := s.store.UpdateLoginTime(storeUser.ID, now); err != nil {
+		return nil, errors.New("account unavailable")
 	}
 
 	// Convert to models user
 	user := s.convertStoreUserToModelsUser(storeUser)
-
-	// Get user roles
-	roles, err := s.store.GetUserRoles(storeUser.ID)
-	if err != nil {
-		return nil, fmt.Errorf("failed to get user roles: %w", err)
-	}
-
-	if len(roles) > 0 {
-		user.Role = primaryRoleName(roles)
-	} else {
-		user.Role = "viewer"
-	}
 
 	token, expiresAtJWT, err := s.issueTokenWithSession(&user, storeUser.ID, ipAddress, userAgent)
 	if err != nil {
@@ -499,25 +493,12 @@ func (s *OAuthService) linkOAuthToExistingUser(existingUser *store.User, provide
 	// Update last login time
 	now := time.Now()
 	existingUser.LastLoginAt = &now
-	if err := s.store.UpdateUser(existingUser); err != nil {
-		// Log error but don't fail login
-		fmt.Printf("Failed to update last login time: %v\n", err)
+	if err := s.store.UpdateLoginTime(existingUser.ID, now); err != nil {
+		return nil, errors.New("account unavailable")
 	}
 
 	// Convert to models user
 	user := s.convertStoreUserToModelsUser(existingUser)
-
-	// Get user roles
-	roles, err := s.store.GetUserRoles(existingUser.ID)
-	if err != nil {
-		return nil, fmt.Errorf("failed to get user roles: %w", err)
-	}
-
-	if len(roles) > 0 {
-		user.Role = primaryRoleName(roles)
-	} else {
-		user.Role = "viewer"
-	}
 
 	token, expiresAtJWT, err := s.issueTokenWithSession(&user, existingUser.ID, ipAddress, userAgent)
 	if err != nil {
@@ -549,18 +530,13 @@ func (s *OAuthService) createNewOAuthUser(provider string, userInfo *OAuthUserIn
 		EmailVerified: true, // OAuth emails are considered verified
 	}
 
-	// Create user in store
-	if err := s.store.CreateUser(storeUser); err != nil {
-		return nil, fmt.Errorf("failed to create user: %w", err)
-	}
-
-	// Assign default viewer role
+	// Publish the account and the default viewer role together.
 	viewerRole, err := s.store.GetRoleByName("viewer")
 	if err != nil {
 		return nil, fmt.Errorf("failed to get viewer role: %w", err)
 	}
 
-	if err := s.store.AssignRole(storeUser.ID, viewerRole.ID); err != nil {
+	if err := s.store.CreateUserWithRoles(storeUser, []uint{viewerRole.ID}, 0); err != nil {
 		return nil, fmt.Errorf("failed to assign default role: %w", err)
 	}
 
@@ -586,7 +562,6 @@ func (s *OAuthService) createNewOAuthUser(provider string, userInfo *OAuthUserIn
 
 	// Convert to models user
 	user := s.convertStoreUserToModelsUser(storeUser)
-	user.Role = "viewer"
 
 	token, expiresAtJWT, err := s.issueTokenWithSession(&user, storeUser.ID, ipAddress, userAgent)
 	if err != nil {
@@ -612,6 +587,13 @@ func (s *OAuthService) issueTokenWithSession(user *models.User, userID uint, ipA
 	if err != nil {
 		return "", time.Time{}, fmt.Errorf("failed to create session: %w", err)
 	}
+	// Load roles after admission. A later role edit revokes this session.
+	roles, err := s.store.GetUserRoles(userID)
+	if err != nil {
+		_ = s.securityService.InvalidateSession(sessionID)
+		return "", time.Time{}, errors.New("could not load roles for sign-in")
+	}
+	user.Role = primaryRoleName(roles)
 	token, expiresAt, err := auth.GenerateToken(user, sessionID)
 	if err != nil {
 		_ = s.securityService.InvalidateSession(sessionID)
@@ -647,7 +629,7 @@ func (s *OAuthService) createAuditLog(userID *uint, action, resource, resourceID
 		ResourceID: resourceID,
 		IPAddress:  ipAddress,
 		UserAgent:  userAgent,
-		Details:    details,
+		Details:    auditDetailsJSON(details),
 	}
 
 	// Don't fail the main operation if audit logging fails

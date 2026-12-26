@@ -3,19 +3,20 @@ package service
 import (
 	"bufio"
 	"context"
+	"fmt"
 	"log"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
-
-	"k8s.io/client-go/kubernetes"
+	"time"
 
 	"github.com/ciliverse/cilikube/internal/models"
-	// k8s imports ... (keep existing ones)
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/kubernetes"
 
-	// Import for robust mod file parsing (optional but recommended)
 	"golang.org/x/mod/modfile"
 )
 
@@ -28,254 +29,81 @@ func NewSummaryService() *SummaryService {
 	return &SummaryService{}
 }
 
-// GetResourceSummary Existing GetResourceSummary function ...
-func (s *SummaryService) GetResourceSummary(clientSet kubernetes.Interface) (*models.ResourceSummary, map[string]error) {
-	// ... (keep existing implementation) ...
+// Use remainingItemCount when supplied. Otherwise walk the same snapshot
+// in bounded pages, without treating a failed read as a count of one.
+func countResources[T runtime.Object](list func(context.Context, metav1.ListOptions) (T, error)) func(context.Context) (int, error) {
+	return func(ctx context.Context) (int, error) {
+		opts := metav1.ListOptions{Limit: 1}
+		total := 0
+		for {
+			rows, err := list(ctx, opts)
+			if err != nil {
+				return 0, err
+			}
+			info, err := meta.ListAccessor(rows)
+			if err != nil {
+				return 0, err
+			}
+			total += meta.LenList(rows)
+			if left := info.GetRemainingItemCount(); left != nil {
+				return total + int(*left), nil
+			}
+			if info.GetContinue() == "" {
+				return total, nil
+			}
+			if info.GetContinue() == opts.Continue {
+				return 0, fmt.Errorf("summary cursor did not advance")
+			}
+			opts.Continue = info.GetContinue()
+			opts.Limit = 250
+		}
+	}
+}
+
+func (s *SummaryService) GetResourceSummary(parent context.Context, clientSet kubernetes.Interface) (*models.ResourceSummary, map[string]error) {
+	ctx, cancel := context.WithTimeout(parent, 10*time.Second)
+	defer cancel()
 	summary := &models.ResourceSummary{}
-	errors := make(map[string]error)
+	errs := make(map[string]error)
+	checks := []struct {
+		name   string
+		target **int
+		read   func(context.Context) (int, error)
+	}{
+		{"nodes", &summary.Nodes, countResources(clientSet.CoreV1().Nodes().List)},
+		{"namespaces", &summary.Namespaces, countResources(clientSet.CoreV1().Namespaces().List)},
+		{"pods", &summary.Pods, countResources(clientSet.CoreV1().Pods("").List)},
+		{"deployments", &summary.Deployments, countResources(clientSet.AppsV1().Deployments("").List)},
+		{"services", &summary.Services, countResources(clientSet.CoreV1().Services("").List)},
+		{"persistentVolumes", &summary.PersistentVolumes, countResources(clientSet.CoreV1().PersistentVolumes().List)},
+		{"pvcs", &summary.Pvcs, countResources(clientSet.CoreV1().PersistentVolumeClaims("").List)},
+		{"statefulSets", &summary.StatefulSets, countResources(clientSet.AppsV1().StatefulSets("").List)},
+		{"daemonSets", &summary.DaemonSets, countResources(clientSet.AppsV1().DaemonSets("").List)},
+		{"configMaps", &summary.ConfigMaps, countResources(clientSet.CoreV1().ConfigMaps("").List)},
+		{"secrets", &summary.Secrets, countResources(clientSet.CoreV1().Secrets("").List)},
+		{"ingresses", &summary.Ingresses, countResources(clientSet.NetworkingV1().Ingresses("").List)},
+	}
 	var wg sync.WaitGroup
 	var mu sync.Mutex
-	listOptions := metav1.ListOptions{Limit: 1}
-	ctx := context.TODO()
-	// ... (fetch funcs map and execution) ...
-	fetchFuncs := map[string]func(){
-		"nodes": func() {
-			list, err := clientSet.CoreV1().Nodes().List(ctx, metav1.ListOptions{})
-			mu.Lock()
-			defer mu.Unlock()
+	slots := make(chan struct{}, 4)
+	for _, check := range checks {
+		slots <- struct{}{}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			defer func() { <-slots }()
+			n, err := check.read(ctx)
 			if err != nil {
-				errors["nodes"] = err
-				log.Printf("Error listing nodes: %v", err)
-			} else {
-				count := len(list.Items)
-				summary.Nodes = &count
+				mu.Lock()
+				errs[check.name] = err
+				mu.Unlock()
+				return
 			}
-		},
-		"namespaces": func() {
-			list, err := clientSet.CoreV1().Namespaces().List(ctx, metav1.ListOptions{})
-			mu.Lock()
-			defer mu.Unlock()
-			if err != nil {
-				errors["namespaces"] = err
-				log.Printf("Error listing namespaces: %v", err)
-			} else {
-				count := len(list.Items)
-				summary.Namespaces = &count
-			}
-		},
-		// ... other resource counts ...
-		"pods": func() {
-			list, err := clientSet.CoreV1().Pods("").List(ctx, listOptions)
-			mu.Lock()
-			defer mu.Unlock()
-			if err != nil {
-				errors["pods"] = err
-				log.Printf("Error listing pods: %v", err)
-			} else {
-				count := len(list.Items)
-				if list.RemainingItemCount != nil {
-					count += int(*list.RemainingItemCount)
-				} else {
-					fullList, err := clientSet.CoreV1().Pods("").List(ctx, metav1.ListOptions{})
-					if err == nil {
-						count = len(fullList.Items)
-					}
-				}
-				summary.Pods = &count
-			}
-		},
-		"deployments": func() {
-			list, err := clientSet.AppsV1().Deployments("").List(ctx, listOptions)
-			mu.Lock()
-			defer mu.Unlock()
-			if err != nil {
-				errors["deployments"] = err
-				log.Printf("Error listing deployments: %v", err)
-			} else {
-				count := len(list.Items)
-				if list.RemainingItemCount != nil {
-					count += int(*list.RemainingItemCount)
-				} else {
-					fullList, err := clientSet.AppsV1().Deployments("").List(ctx, metav1.ListOptions{})
-					if err == nil {
-						count = len(fullList.Items)
-					}
-				}
-				summary.Deployments = &count
-			}
-		},
-		"services": func() {
-			list, err := clientSet.CoreV1().Services("").List(ctx, listOptions)
-			mu.Lock()
-			defer mu.Unlock()
-			if err != nil {
-				errors["services"] = err
-				log.Printf("Error listing services: %v", err)
-			} else {
-				count := len(list.Items)
-				if list.RemainingItemCount != nil {
-					count += int(*list.RemainingItemCount)
-				} else {
-					fullList, err := clientSet.CoreV1().Services("").List(ctx, metav1.ListOptions{})
-					if err == nil {
-						count = len(fullList.Items)
-					}
-				}
-				summary.Services = &count
-			}
-		},
-		"persistentVolumes": func() {
-			list, err := clientSet.CoreV1().PersistentVolumes().List(ctx, listOptions)
-			mu.Lock()
-			defer mu.Unlock()
-			if err != nil {
-				errors["persistentVolumes"] = err
-				log.Printf("Error listing PVs: %v", err)
-			} else {
-				count := len(list.Items)
-				if list.RemainingItemCount != nil {
-					count += int(*list.RemainingItemCount)
-				} else {
-					fullList, err := clientSet.CoreV1().PersistentVolumes().List(ctx, metav1.ListOptions{})
-					if err == nil {
-						count = len(fullList.Items)
-					}
-				}
-				summary.PersistentVolumes = &count
-			}
-		},
-		"pvcs": func() {
-			list, err := clientSet.CoreV1().PersistentVolumeClaims("").List(ctx, listOptions)
-			mu.Lock()
-			defer mu.Unlock()
-			if err != nil {
-				errors["pvcs"] = err
-				log.Printf("Error listing PVCs: %v", err)
-			} else {
-				count := len(list.Items)
-				if list.RemainingItemCount != nil {
-					count += int(*list.RemainingItemCount)
-				} else {
-					fullList, err := clientSet.CoreV1().PersistentVolumeClaims("").List(ctx, metav1.ListOptions{})
-					if err == nil {
-						count = len(fullList.Items)
-					}
-				}
-				summary.Pvcs = &count
-			}
-		},
-		"statefulSets": func() {
-			list, err := clientSet.AppsV1().StatefulSets("").List(ctx, listOptions)
-			mu.Lock()
-			defer mu.Unlock()
-			if err != nil {
-				errors["statefulSets"] = err
-				log.Printf("Error listing StatefulSets: %v", err)
-			} else {
-				count := len(list.Items)
-				if list.RemainingItemCount != nil {
-					count += int(*list.RemainingItemCount)
-				} else {
-					fullList, err := clientSet.AppsV1().StatefulSets("").List(ctx, metav1.ListOptions{})
-					if err == nil {
-						count = len(fullList.Items)
-					}
-				}
-				summary.StatefulSets = &count
-			}
-		},
-		"daemonSets": func() {
-			list, err := clientSet.AppsV1().DaemonSets("").List(ctx, listOptions)
-			mu.Lock()
-			defer mu.Unlock()
-			if err != nil {
-				errors["daemonSets"] = err
-				log.Printf("Error listing DaemonSets: %v", err)
-			} else {
-				count := len(list.Items)
-				if list.RemainingItemCount != nil {
-					count += int(*list.RemainingItemCount)
-				} else {
-					fullList, err := clientSet.AppsV1().DaemonSets("").List(ctx, metav1.ListOptions{})
-					if err == nil {
-						count = len(fullList.Items)
-					}
-				}
-				summary.DaemonSets = &count
-			}
-		},
-		"configMaps": func() {
-			list, err := clientSet.CoreV1().ConfigMaps("").List(ctx, listOptions)
-			mu.Lock()
-			defer mu.Unlock()
-			if err != nil {
-				errors["configMaps"] = err
-				log.Printf("Error listing ConfigMaps: %v", err)
-			} else {
-				count := len(list.Items)
-				if list.RemainingItemCount != nil {
-					count += int(*list.RemainingItemCount)
-				} else {
-					fullList, err := clientSet.CoreV1().ConfigMaps("").List(ctx, metav1.ListOptions{})
-					if err == nil {
-						count = len(fullList.Items)
-					}
-				}
-				summary.ConfigMaps = &count
-			}
-		},
-		"secrets": func() {
-			list, err := clientSet.CoreV1().Secrets("").List(ctx, listOptions)
-			mu.Lock()
-			defer mu.Unlock()
-			if err != nil {
-				errors["secrets"] = err
-				log.Printf("Error listing Secrets: %v", err)
-			} else {
-				count := len(list.Items)
-				if list.RemainingItemCount != nil {
-					count += int(*list.RemainingItemCount)
-				} else {
-					fullList, err := clientSet.CoreV1().Secrets("").List(ctx, metav1.ListOptions{})
-					if err == nil {
-						count = len(fullList.Items)
-					}
-				}
-				summary.Secrets = &count
-			}
-		},
-		"ingresses": func() {
-			// Check if networking.k8s.io/v1 is available
-			// For simplicity, assuming v1 is used. Add checks/fallback if needed.
-			list, err := clientSet.NetworkingV1().Ingresses("").List(ctx, listOptions)
-			mu.Lock()
-			defer mu.Unlock()
-			if err != nil {
-				errors["ingresses"] = err
-				log.Printf("Error listing Ingresses: %v", err)
-			} else {
-				count := len(list.Items)
-				if list.RemainingItemCount != nil {
-					count += int(*list.RemainingItemCount)
-				} else {
-					fullList, err := clientSet.NetworkingV1().Ingresses("").List(ctx, metav1.ListOptions{})
-					if err == nil {
-						count = len(fullList.Items)
-					}
-				}
-				summary.Ingresses = &count
-			}
-		},
-		// Add more functions for other resource types here
-
-		// ... add other resource fetch funcs from previous example ...
-	}
-	wg.Add(len(fetchFuncs))
-	for _, fn := range fetchFuncs {
-		go func(f func()) { defer wg.Done(); f() }(fn)
+			*check.target = &n
+		}()
 	}
 	wg.Wait()
-	return summary, errors
+	return summary, errs
 }
 
 // --- New Function to get Backend Dependencies ---

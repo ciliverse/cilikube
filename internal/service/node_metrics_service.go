@@ -3,11 +3,12 @@ package service
 import (
 	"context"
 	"fmt"
+	"time"
 
+	"github.com/ciliverse/cilikube/pkg/k8s"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"github.com/ciliverse/cilikube/pkg/k8s"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 	"k8s.io/metrics/pkg/client/clientset/versioned"
@@ -146,6 +147,12 @@ func (s *NodeMetricsService) GetNodeMetrics(config *rest.Config, nodeName string
 // GetAllNodesMetrics gets real-time metrics of all nodes through metrics-server.
 // It requires passing the target cluster's rest.Config to create a dedicated metrics client.
 func (s *NodeMetricsService) GetAllNodesMetrics(config *rest.Config) (*NodesMetricsResponse, error) {
+	return s.AllNodeMetrics(context.Background(), config)
+}
+
+func (s *NodeMetricsService) AllNodeMetrics(parent context.Context, config *rest.Config) (*NodesMetricsResponse, error) {
+	ctx, cancel := context.WithTimeout(parent, 12*time.Second)
+	defer cancel()
 	if k8s.IsShowcaseConfig(config) {
 		return showcaseNodeMetrics(config)
 	}
@@ -161,13 +168,13 @@ func (s *NodeMetricsService) GetAllNodesMetrics(config *rest.Config) (*NodesMetr
 	}
 
 	// Get metrics for all nodes
-	nodeMetricsList, err := metricsClientset.MetricsV1beta1().NodeMetricses().List(context.Background(), metav1.ListOptions{})
+	nodeMetricsList, err := metricsClientset.MetricsV1beta1().NodeMetricses().List(ctx, metav1.ListOptions{})
 	if err != nil {
 		return nil, fmt.Errorf("failed to get metrics for all nodes from metrics API: %w", err)
 	}
 
 	// Get all nodes info
-	nodesList, err := k8sClient.CoreV1().Nodes().List(context.Background(), metav1.ListOptions{})
+	nodesList, err := k8sClient.CoreV1().Nodes().List(ctx, metav1.ListOptions{})
 	if err != nil {
 		return nil, fmt.Errorf("failed to get nodes info: %w", err)
 	}
@@ -178,18 +185,9 @@ func (s *NodeMetricsService) GetAllNodesMetrics(config *rest.Config) (*NodesMetr
 		nodesMap[node.Name] = node
 	}
 
-	// Get all pods to calculate requests and limits per node
-	allPods, err := k8sClient.CoreV1().Pods("").List(context.Background(), metav1.ListOptions{})
+	totals, err := nodeResourceTotals(ctx, k8sClient)
 	if err != nil {
-		return nil, fmt.Errorf("failed to get all pods: %w", err)
-	}
-
-	// Group pods by node
-	podsByNode := make(map[string][]corev1.Pod)
-	for _, pod := range allPods.Items {
-		if pod.Spec.NodeName != "" {
-			podsByNode[pod.Spec.NodeName] = append(podsByNode[pod.Spec.NodeName], pod)
-		}
+		return nil, fmt.Errorf("failed to aggregate pods: %w", err)
 	}
 
 	// Process each node metrics
@@ -206,29 +204,8 @@ func (s *NodeMetricsService) GetAllNodesMetrics(config *rest.Config) (*NodesMetr
 		cpuCapacity := node.Status.Capacity.Cpu()
 		memoryCapacity := node.Status.Capacity.Memory()
 
-		// Calculate requests and limits from pods on this node
-		var cpuRequests, memoryRequests, cpuLimits, memoryLimits resource.Quantity
-		if pods, exists := podsByNode[nodeMetrics.Name]; exists {
-			for _, pod := range pods {
-				if pod.Status.Phase == corev1.PodSucceeded || pod.Status.Phase == corev1.PodFailed {
-					continue
-				}
-				for _, container := range pod.Spec.Containers {
-					if req := container.Resources.Requests.Cpu(); req != nil {
-						cpuRequests.Add(*req)
-					}
-					if req := container.Resources.Requests.Memory(); req != nil {
-						memoryRequests.Add(*req)
-					}
-					if limit := container.Resources.Limits.Cpu(); limit != nil {
-						cpuLimits.Add(*limit)
-					}
-					if limit := container.Resources.Limits.Memory(); limit != nil {
-						memoryLimits.Add(*limit)
-					}
-				}
-			}
-		}
+		used := totals[nodeMetrics.Name]
+		cpuRequests, memoryRequests, cpuLimits, memoryLimits := used.cpuRequests, used.memoryRequests, used.cpuLimits, used.memoryLimits
 
 		// Calculate percentages
 		cpuPercent := calculatePercentage(cpuUsage.MilliValue(), cpuCapacity.MilliValue())
@@ -312,5 +289,42 @@ func formatMemory(bytes int64) string {
 		return fmt.Sprintf("%.0fKi", float64(bytes)/KB)
 	default:
 		return fmt.Sprintf("%d", bytes)
+	}
+}
+
+type nodeTotals struct {
+	cpuRequests, memoryRequests, cpuLimits, memoryLimits resource.Quantity
+}
+
+// Aggregate one consistent paged snapshot without keeping the cluster's Pod specs.
+func nodeResourceTotals(ctx context.Context, cs kubernetes.Interface) (map[string]nodeTotals, error) {
+	out := map[string]nodeTotals{}
+	opts := metav1.ListOptions{Limit: 500}
+	for {
+		pods, err := cs.CoreV1().Pods("").List(ctx, opts)
+		if err != nil {
+			return nil, err
+		}
+		for i := range pods.Items {
+			pod := &pods.Items[i]
+			if pod.Spec.NodeName == "" || pod.Status.Phase == corev1.PodSucceeded || pod.Status.Phase == corev1.PodFailed {
+				continue
+			}
+			n := out[pod.Spec.NodeName]
+			for _, container := range pod.Spec.Containers {
+				n.cpuRequests.Add(*container.Resources.Requests.Cpu())
+				n.memoryRequests.Add(*container.Resources.Requests.Memory())
+				n.cpuLimits.Add(*container.Resources.Limits.Cpu())
+				n.memoryLimits.Add(*container.Resources.Limits.Memory())
+			}
+			out[pod.Spec.NodeName] = n
+		}
+		if pods.Continue == "" {
+			return out, nil
+		}
+		if pods.Continue == opts.Continue {
+			return nil, fmt.Errorf("pod cursor did not advance")
+		}
+		opts.Continue = pods.Continue
 	}
 }

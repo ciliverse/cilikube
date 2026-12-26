@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Stage Go binary + web dist + casbin model for electron-builder extraResources.
+ * Stage Go binary + web dist + bundled plugins + casbin model for electron-builder extraResources.
  *
  * Env:
  *   SIDECAR_BIN   path to cilikube / cilikube.exe (required)
@@ -55,6 +55,17 @@ if (!fs.existsSync(modelSrc)) {
   process.exit(1)
 }
 
+// Ship only the reviewed built-ins, never a developer's private plugins.
+const plugins = ['hello', 'runbook']
+for (const id of plugins) {
+  const dir = path.join(repoRoot, 'plugins', id)
+  const spec = JSON.parse(fs.readFileSync(path.join(dir, 'plugin.json'), 'utf8'))
+  if (spec.id !== id || spec.entry !== 'index.html' || !spec.version ||
+      ['plugin.json', spec.entry].some(name => !fs.lstatSync(path.join(dir, name)).isFile())) {
+    throw new Error('Invalid built-in plugin ' + id)
+  }
+}
+
 rmrf(staging)
 fs.mkdirSync(path.join(staging, 'bin'), { recursive: true })
 const binName = path.basename(sidecarBin).endsWith('.exe') ? 'cilikube.exe' : 'cilikube'
@@ -64,6 +75,13 @@ if (process.platform !== 'win32') {
 }
 
 copyDir(webDist, path.join(staging, 'web'))
+for (const id of plugins) {
+  const target = path.join(staging, 'plugins', id)
+  fs.mkdirSync(target, { recursive: true })
+  for (const name of ['plugin.json', 'index.html']) {
+    fs.copyFileSync(path.join(repoRoot, 'plugins', id, name), path.join(target, name))
+  }
+}
 fs.mkdirSync(path.join(staging, 'pkg', 'auth'), { recursive: true })
 fs.copyFileSync(modelSrc, path.join(staging, 'pkg', 'auth', 'model.conf'))
 
@@ -71,3 +89,4 @@ console.log('staged resources →', staging)
 console.log('  bin/', binName)
 console.log('  web/', '(from', webDist + ')')
 console.log('  pkg/auth/model.conf')
+console.log('  plugins/', plugins.join(', '))
