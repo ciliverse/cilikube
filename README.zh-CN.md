@@ -7,29 +7,24 @@
   <span><a href="./README.md">English</a> | 中文</span>
 </div>
 
-<div align="center">
+<p align="center">
   <img src="https://img.shields.io/badge/Source-v1.8.0-blue?style=flat-square" alt="Source v1.8.0">
-  <img src="https://img.shields.io/badge/Frontend-React%2019-61DAFB?style=flat-square&logo=react" alt="React 19">
-  <img src="https://img.shields.io/badge/Frontend-TypeScript%207-blue?style=flat-square&logo=typescript" alt="TypeScript 7">
-  <img src="https://img.shields.io/badge/Frontend-Vite%208-blue?style=flat-square&logo=vite" alt="Vite 8">
-  <img src="https://img.shields.io/badge/Frontend-Tailwind%204-38BDF8?style=flat-square&logo=tailwindcss" alt="Tailwind 4">
-  <img src="https://img.shields.io/badge/Backend-Go%201.26+-blue?style=flat-square&logo=go" alt="Go 1.26+">
-  <img src="https://img.shields.io/badge/Backend-Gin-blue?style=flat-square&logo=gin" alt="Gin">
-  <img src="https://img.shields.io/badge/Kubernetes-1.36.2-blue?style=flat-square&logo=kubernetes" alt="Kubernetes 1.36.2">
   <img src="https://img.shields.io/badge/License-AGPL--3.0-red?style=flat-square" alt="License: AGPL-3.0">
-  <img src="https://img.shields.io/github/stars/ciliverse/cilikube?style=social" alt="GitHub Stars">
-  <img src="https://img.shields.io/github/forks/ciliverse/cilikube?style=social" alt="GitHub Forks">
-</div>
+</p>
 
-CiliKube 是开源的 Kubernetes 多集群管理平台。你可以从告警定位到 Pod，让只读 AI 调查员结合日志和事件查找原因，再在控制台核对并确认变更。
+CiliKube 是开源的 Kubernetes 多集群管理平台。你可以用只读 AI 工作台排查异常 Pod，再在控制台核对并确认变更。
 
-[体验模拟集群](https://cilikube.cillian.website) · [服务端 v1.8.0](https://github.com/ciliverse/cilikube/releases/tag/v1.8.0) · [桌面版](https://github.com/ciliverse/cilikube/releases/tag/v1.8.0-desktop.1) · [部署指南](deployments/README.md) · [API 文档](api/v1/README.md)
+**[在线演示 · 1.9 预览](https://cilikube.cillian.website)** · [服务端 v1.8.0](https://github.com/ciliverse/cilikube/releases/tag/v1.8.0) · [桌面版](https://github.com/ciliverse/cilikube/releases/tag/v1.8.0-desktop.1) · [部署指南](deployments/README.md) · [API 文档](api/v1/README.md)
 
-**[在线体验 TRON](https://cilikube.cillian.website)** · 演示站使用模拟数据，提供 1.9 界面预览。在登录页选择 **TRON Light**，或点击控制台右上角的太阳和月亮切换深浅模式。下载包和容器镜像仍为 1.8.0。
+**AI 工作台** · TRON
 
-![TRON 深色集群总览，显示三个模拟集群的节点、异常 Pod 和告警事件](docs/tron/zh-fleet-dark.png)
+![TRON 深色 AI 工作台，查看当前集群、命名空间和可用的只读排障任务](docs/tron/zh-ai-dark.png)
 
-[查看同一页面的 TRON Light 浅色版](docs/tron/zh-fleet-light.png)
+**资源概览** · TRON Light · [集群总览](#控制台预览)
+
+![TRON Light 资源概览，查看值班待办、近期事件、资源数量和节点用量](docs/tron/zh-overview-light.png)
+
+演示站使用模拟数据。在登录页或顶栏切换 **TRON** 和 **TRON Light**。下载包和容器镜像仍为 1.8.0。
 
 ## 下载 CiliKube 1.8.0
 
@@ -108,22 +103,32 @@ kubectl -n cilikube port-forward svc/cilikube-frontend 8888:80
 
 ## 控制台预览
 
-**TRON Light** · 在集群概览中查看值班待办、近期事件与资源用量。
+**集群总览** · TRON
 
-![TRON Light 浅色概览，展示 prod-east 模拟集群的待办、事件与节点用量](docs/tron/zh-overview-light.png)
+![TRON 集群总览，查看三个模拟集群的节点、异常 Pod 和警告事件](docs/tron/zh-fleet-dark.png)
+
+[查看同一页面的 TRON Light 浅色版](docs/tron/zh-fleet-light.png)
 
 <details>
-<summary>查看告警中心、Pod 排障和只读 AI 工作台</summary>
+<summary>查看告警中心和 Pod 排障</summary>
 
 ![TRON 告警中心，按来源查看模拟告警](docs/tron/zh-alerts-dark.png)
 
 ![TRON Light 的 Pod 排障视图，显示异常状态、重启次数和日志入口](docs/tron/zh-pods-light.png)
 
-![TRON 只读 AI 工作台，显示当前集群、命名空间和模拟模型](docs/tron/zh-ai-dark.png)
-
 </details>
 
 ## 🚀 技术架构
+
+<p>
+  <img src="https://img.shields.io/badge/Frontend-React%2019-61DAFB?style=flat-square&logo=react" alt="React 19">
+  <img src="https://img.shields.io/badge/Frontend-TypeScript%207-blue?style=flat-square&logo=typescript" alt="TypeScript 7">
+  <img src="https://img.shields.io/badge/Frontend-Vite%208-blue?style=flat-square&logo=vite" alt="Vite 8">
+  <img src="https://img.shields.io/badge/Frontend-Tailwind%204-38BDF8?style=flat-square&logo=tailwindcss" alt="Tailwind 4">
+  <img src="https://img.shields.io/badge/Backend-Go%201.26+-blue?style=flat-square&logo=go" alt="Go 1.26+">
+  <img src="https://img.shields.io/badge/Backend-Gin-blue?style=flat-square&logo=gin" alt="Gin">
+  <img src="https://img.shields.io/badge/Kubernetes-1.36.2-blue?style=flat-square&logo=kubernetes" alt="Kubernetes 1.36.2">
+</p>
 
 **系统要求**:
 - Node.js 24.x, pnpm 10.33.0
@@ -276,6 +281,11 @@ go build -o bin/cilikube cmd/server/main.go
 </details>
 
 ## 🌟 项目支持
+
+<p>
+  <img src="https://img.shields.io/github/stars/ciliverse/cilikube?style=social" alt="GitHub Stars">
+  <img src="https://img.shields.io/github/forks/ciliverse/cilikube?style=social" alt="GitHub Forks">
+</p>
 
 感谢您对 CiliKube 的关注。如果您认为本项目对您的 Kubernetes 管理工作具有价值，请考虑为仓库点亮星标 ⭐。社区支持是推动项目持续发展和改进的重要动力。
 
