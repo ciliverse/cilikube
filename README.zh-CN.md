@@ -1,5 +1,8 @@
 <div align="center">
-  <img alt="CiliKube Logo" width="150" height="150" src="docs/logo.png">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/tron/logo-dark.png">
+    <img alt="CiliKube" width="96" height="96" src="docs/tron/logo-light.png">
+  </picture>
   <h1>CiliKube</h1>
   <span><a href="./README.md">English</a> | 中文</span>
 </div>
@@ -22,7 +25,11 @@ CiliKube 是开源的 Kubernetes 多集群管理平台。你可以从告警定�
 
 [体验模拟集群](https://cilikube.cillian.website) · [服务端 v1.8.0](https://github.com/ciliverse/cilikube/releases/tag/v1.8.0) · [桌面版](https://github.com/ciliverse/cilikube/releases/tag/v1.8.0-desktop.1) · [部署指南](deployments/README.md) · [API 文档](api/v1/README.md)
 
-![CiliKube 1.8.0 集群总览，展示三个模拟集群的健康状态](docs/v1.8.0/zh-fleet.png)
+**[在线体验 TRON](https://cilikube.cillian.website)** · 演示站使用模拟数据，提供 1.9 界面预览。在登录页选择 **TRON Light**，或点击控制台右上角的太阳和月亮切换深浅模式。下载包和容器镜像仍为 1.8.0。
+
+![TRON 深色集群总览，显示三个模拟集群的节点、异常 Pod 和告警事件](docs/tron/zh-fleet-dark.png)
+
+[查看同一页面的 TRON Light 浅色版](docs/tron/zh-fleet-light.png)
 
 ## 下载 CiliKube 1.8.0
 
@@ -101,16 +108,18 @@ kubectl -n cilikube port-forward svc/cilikube-frontend 8888:80
 
 ## 控制台预览
 
-![集群概览和组件检查](docs/v1.8.0/zh-overview.png)
+**TRON Light** · 在集群概览中查看值班待办、近期事件与资源用量。
+
+![TRON Light 浅色概览，展示 prod-east 模拟集群的待办、事件与节点用量](docs/tron/zh-overview-light.png)
 
 <details>
-<summary>查看 Pod 列表、告警中心和 AI 工作台</summary>
+<summary>查看告警中心、Pod 排障和只读 AI 工作台</summary>
 
-![Pod 资源与指标](docs/v1.8.0/zh-pods.png)
+![TRON 告警中心，按来源查看模拟告警](docs/tron/zh-alerts-dark.png)
 
-![告警中心](docs/v1.8.0/zh-alerts.png)
+![TRON Light 的 Pod 排障视图，显示异常状态、重启次数和日志入口](docs/tron/zh-pods-light.png)
 
-![只读 AI 工作台](docs/v1.8.0/zh-ai.png)
+![TRON 只读 AI 工作台，显示当前集群、命名空间和模拟模型](docs/tron/zh-ai-dark.png)
 
 </details>
 

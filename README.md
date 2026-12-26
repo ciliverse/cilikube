@@ -1,5 +1,8 @@
 <div align="center">
-  <img alt="CiliKube Logo" width="120" height="120" src="docs/logo.png">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/tron/logo-dark.png">
+    <img alt="CiliKube" width="96" height="96" src="docs/tron/logo-light.png">
+  </picture>
   <h1>CiliKube</h1>
   <span>English | <a href="./README.zh-CN.md">中文</a></span>
 </div>
@@ -22,7 +25,11 @@ CiliKube is an open-source Kubernetes console for teams managing multiple cluste
 
 [Try the simulated fleet](https://cilikube.cillian.website) · [Server v1.8.0](https://github.com/ciliverse/cilikube/releases/tag/v1.8.0) · [Desktop](https://github.com/ciliverse/cilikube/releases/tag/v1.8.0-desktop.1) · [Deployment](deployments/README.md) · [API guide](api/v1/README.md)
 
-![CiliKube 1.8.0 showing the health of three simulated clusters](docs/v1.8.0/en-fleet.png)
+**[Try TRON in the live demo](https://cilikube.cillian.website)** · Preview the 1.9 interface with simulated data. Choose **TRON Light** on the sign-in page or use the sun and moon buttons in the top bar to switch modes. Downloads and container images remain at 1.8.0.
+
+![TRON fleet view with node health, unhealthy Pods and warning events across three simulated clusters](docs/tron/en-fleet-dark.png)
+
+[View the same fleet in TRON Light](docs/tron/en-fleet-light.png)
 
 ## Get CiliKube 1.8.0
 
@@ -101,16 +108,18 @@ The [desktop app](desktop/README.md) runs the console and a local Go server on l
 
 ## Console preview
 
-![Cluster overview and component checks](docs/v1.8.0/en-overview.png)
+**TRON Light** · Check pending work, recent events and resource usage in the cluster overview.
+
+![TRON Light overview with pending tasks, events and node usage for the simulated prod-east cluster](docs/tron/en-overview-light.png)
 
 <details>
-<summary>Pod list, alert center and AI workspace</summary>
+<summary>View the alert center, Pod triage and read-only AI workspace</summary>
 
-![Pod resources and metrics](docs/v1.8.0/en-pods.png)
+![TRON alert center with simulated alerts grouped by source](docs/tron/en-alerts-dark.png)
 
-![Alert center](docs/v1.8.0/en-alerts.png)
+![TRON Light Pod triage with failure states, restart counts and log shortcuts](docs/tron/en-pods-light.png)
 
-![Read-only AI workspace](docs/v1.8.0/en-ai.png)
+![TRON read-only AI workspace showing the current cluster, namespace and mock model](docs/tron/en-ai-dark.png)
 
 </details>
 
