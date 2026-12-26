@@ -65,6 +65,12 @@ Send exactly one of each query parameter, `clusterId`, `uid` and `resourceVersio
 
 HTTP 400 rejects missing, ambiguous or malformed inputs. HTTP 403 indicates denied access. A 409 requires a fresh read and review. A 404 can mean the object is gone, the cluster is unavailable or the server lacks this route. If the response is lost, verify the object and audit history before considering another request. Never retry via the legacy name-only DELETE route. Older clients using that route retain their existing behavior.
 
+## AI provider settings
+
+`GET /api/v1/ai/status` reports the effective provider and model. The built-in `mock` provider runs locally. For `openai`, the model defaults to `gpt-6-luna` on startup and when an administrator saves a blank model via `PUT /api/v1/settings/ai`. An omitted field in a partial update retains its value. Switching from the built-in mock default selects the OpenAI default. The settings response includes `default_openai_model` and `api_key_set`. Keep API keys private. The ready flag checks local configuration only.
+
+[OpenAI retires GPT-4o mini on January 14, 2027](https://developers.openai.com/api/docs/deprecations). Existing explicit model IDs are preserved. Clear a pinned model to opt into the new default, or choose an ID available at your compatible gateway. The client uses `/chat/completions`. For [GPT-6 Luna](https://developers.openai.com/api/docs/models/gpt-6-luna), it omits `temperature` in both chat and investigations and sends `reasoning_effort: "none"` when using tools. Other model IDs keep their previous sampling settings.
+
 ## Workload investigations
 
 Send `POST /api/v1/ai/chat?clusterId=<id>` with a bearer token and a JSON request. This endpoint requires cluster-wide read access. The AI provider must be enabled. The built-in `mock` provider gathers live evidence without a model API key.

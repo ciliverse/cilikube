@@ -338,6 +338,12 @@ func TestInvestigationProviderHasNoToolsAndCannotSupplyTargets(t *testing.T) {
 		server.Close()
 		require.Equal(t, []string{"investigation", "message", "done"}, events)
 		require.Contains(t, string(payload), "Ready 0/1")
+		var body map[string]any
+		require.NoError(t, json.Unmarshal(payload, &body))
+		require.Equal(t, "gpt-6-luna", body["model"])
+		require.NotContains(t, body, "temperature")
+		require.NotContains(t, body, "reasoning_effort")
+		require.NotContains(t, body, "tool_choice")
 		for _, private := range []string{"secret-env", "tools", "d-live", "prior-private-message", "E2"} {
 			require.NotContains(t, string(payload), private)
 		}

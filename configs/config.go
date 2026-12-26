@@ -836,14 +836,5 @@ func setSecurityDefaults() {
 		GlobalConfig.Prometheus.Timeout = 15 * time.Second
 	}
 
-	if GlobalConfig.AI.Provider == "" {
-		GlobalConfig.AI.Provider = "mock"
-	}
-	if GlobalConfig.AI.Model == "" {
-		if GlobalConfig.AI.Provider == "mock" {
-			GlobalConfig.AI.Model = "mock"
-		} else {
-			GlobalConfig.AI.Model = "gpt-4o-mini"
-		}
-	}
+	GlobalConfig.AI = GlobalConfig.AI.withDefaults()
 }

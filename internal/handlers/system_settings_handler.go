@@ -53,7 +53,7 @@ func (h *SystemSettingsHandler) GetSystemInfo(c *gin.Context) {
 			"rbac_enabled":       cfg != nil && cfg.Database.Enabled,
 			"audit_log_enabled":  cfg != nil && cfg.SecuritySnapshot().Audit.LogAdminActions,
 			"metrics_enabled":    cfg == nil || cfg.PreferencesSnapshot().FeatureFlags.AdvancedMetrics,
-			"ai_enabled":         cfg != nil && cfg.AI.Enabled && (cfg.AI.Provider == "mock" || cfg.AI.APIKey != ""),
+			"ai_enabled":         cfg.AISnapshot().Ready(),
 			"prometheus_enabled": prom.Enabled && (prom.URL != "" || len(prom.ClusterURLs) > 0),
 		},
 	}
@@ -408,17 +408,15 @@ func (h *SystemSettingsHandler) GetAISettings(c *gin.Context) {
 		utils.ApiError(c, http.StatusInternalServerError, "Configuration not available")
 		return
 	}
-	provider := cfg.AI.Provider
-	if provider == "" {
-		provider = "mock"
-	}
+	settings := cfg.AISnapshot()
 	utils.ApiSuccess(c, gin.H{
-		"enabled":     cfg.AI.Enabled,
-		"provider":    provider,
-		"base_url":    cfg.AI.BaseURL,
-		"model":       cfg.AI.Model,
-		"api_key_set": cfg.AI.APIKey != "",
-		"ready":       cfg.AI.Enabled && (provider == "mock" || cfg.AI.APIKey != ""),
+		"enabled":              settings.Enabled,
+		"provider":             settings.Provider,
+		"base_url":             settings.BaseURL,
+		"model":                settings.Model,
+		"default_openai_model": configs.DefaultOpenAIModel,
+		"api_key_set":          settings.APIKey != "",
+		"ready":                settings.Ready(),
 	}, "AI settings retrieved successfully")
 }
 
@@ -440,8 +438,10 @@ func (h *SystemSettingsHandler) UpdateAISettings(c *gin.Context) {
 		utils.ApiError(c, http.StatusBadRequest, "Invalid request data", err.Error())
 		return
 	}
+	previous := cfg.AISnapshot()
+	next := previous
 	if req.Enabled != nil {
-		cfg.AI.Enabled = *req.Enabled
+		next.Enabled = *req.Enabled
 	}
 	if req.Provider != nil {
 		p := strings.TrimSpace(strings.ToLower(*req.Provider))
@@ -449,21 +449,31 @@ func (h *SystemSettingsHandler) UpdateAISettings(c *gin.Context) {
 			utils.ApiError(c, http.StatusBadRequest, "provider must be mock or openai")
 			return
 		}
-		cfg.AI.Provider = p
+		next.Provider = p
 	}
 	if req.BaseURL != nil {
-		cfg.AI.BaseURL = strings.TrimSpace(*req.BaseURL)
+		next.BaseURL = strings.TrimSpace(*req.BaseURL)
 	}
 	if req.Model != nil {
-		cfg.AI.Model = strings.TrimSpace(*req.Model)
+		next.Model = strings.TrimSpace(*req.Model)
+	}
+	// Older consoles submit the previous provider's placeholder on a switch.
+	if next.Provider != previous.Provider && next.Model == previous.Model &&
+		(previous.Provider == "mock" && previous.Model == "mock" ||
+			previous.Provider == "openai" && previous.Model == configs.DefaultOpenAIModel) {
+		next.Model = ""
 	}
 	if req.APIKey != nil {
 		key := strings.TrimSpace(*req.APIKey)
 		if key != "" {
-			cfg.AI.APIKey = key
+			next.APIKey = key
 		}
 	}
-	if err := configs.SaveGlobalConfig(); err != nil {
+	if err := cfg.SaveAISettings(previous, next); err != nil {
+		if err == configs.ErrAISettingsChanged {
+			utils.ApiError(c, http.StatusConflict, err.Error())
+			return
+		}
 		utils.ApiError(c, http.StatusInternalServerError, "Failed to save AI settings", err.Error())
 		return
 	}

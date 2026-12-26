@@ -23,5 +23,5 @@ oauth:
 ai:
   enabled: true
   provider: mock
-  model: mock
+  model: ""
 clusters: []

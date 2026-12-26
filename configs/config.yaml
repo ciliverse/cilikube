@@ -101,7 +101,7 @@ ai:
     enabled: true
     provider: mock
     base_url: ""
-    model: mock
+    model: ""
     api_key: ""
 ldap:
     enabled: false

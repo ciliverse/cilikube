@@ -13,14 +13,7 @@ import (
 type sendFn func(SSEEvent)
 
 func Ready(cfg *configs.Config) bool {
-	if cfg == nil || !cfg.AI.Enabled {
-		return false
-	}
-	p := strings.ToLower(cfg.AI.Provider)
-	if p == "" || p == "mock" {
-		return true
-	}
-	return cfg.AI.APIKey != ""
+	return cfg.AISnapshot().Ready()
 }
 
 func ProcessChat(ctx context.Context, cfg *configs.Config, client *k8s.Client, prom *service.PrometheusService, req *ChatRequest, send sendFn) {
@@ -33,10 +26,12 @@ func ProcessChat(ctx context.Context, cfg *configs.Config, client *k8s.Client, p
 		return
 	}
 	req.Language = normalizeLang(req.Language)
-	provider := strings.ToLower(cfg.AI.Provider)
-	if provider == "" {
-		provider = "mock"
+	settings := cfg.AISnapshot()
+	if !settings.Ready() {
+		send(SSEEvent{Event: "error", Data: map[string]string{"message": "AI is not enabled or not configured"}})
+		return
 	}
+	provider := settings.Provider
 	if req.Investigate != nil {
 		if client.Clientset == nil || req.ClusterID == "" || !req.Investigate.valid(req.Namespace) {
 			send(SSEEvent{Event: "error", Data: map[string]string{"message": "Invalid investigation target"}})
@@ -49,7 +44,7 @@ func ProcessChat(ctx context.Context, cfg *configs.Config, client *k8s.Client, p
 		send(SSEEvent{Event: "investigation", Data: report})
 		summary := report.summary(isZh(req.Language))
 		if provider == "openai" && report.Version != "" {
-			if advice, err := investigationAdvice(ctx, cfg, req, report); err == nil {
+			if advice, err := investigationAdvice(ctx, settings, req, report); err == nil {
 				summary += "\n" + advice
 			} else {
 				summary += "\n" + local(isZh(req.Language), "未取得可引用的模型建议，请按采集结果逐项核实。", "No cited model suggestion available. Check the observations below.")
@@ -63,7 +58,7 @@ func ProcessChat(ctx context.Context, cfg *configs.Config, client *k8s.Client, p
 	case "mock":
 		processMock(ctx, client, prom, req, send)
 	case "openai":
-		if err := processOpenAI(ctx, cfg, client, prom, req, send); err != nil {
+		if err := processOpenAI(ctx, settings, client, prom, req, send); err != nil {
 			send(SSEEvent{Event: "error", Data: map[string]string{"message": err.Error()}})
 		}
 	default:

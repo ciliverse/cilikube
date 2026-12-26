@@ -1743,7 +1743,7 @@ const en = {
     settingsSubtitle: 'OAuth, security, AI and Prometheus',
     rolesSubtitle: 'Application roles and permissions',
     aiHint:
-      'Mock works out of the box. Switch to openai and fill Base URL, Model, and API Key (OpenAI-compatible).',
+      'Mock needs no key. For OpenAI, enter an API key and leave Model blank to use {{model}}. For compatible providers, enter their base URL and model ID.',
     promHint: 'Use a dedicated Prometheus endpoint serving only the specified cluster. Clear an entry to remove its binding. The default applies only to a single cluster with no bindings.',
     promLegacy: 'Single-cluster default URL',
     promShowcaseBanner:
@@ -2562,6 +2562,7 @@ const en = {
     enableAi: 'Enable AI assistant',
     provider: 'Provider',
     providerMock: 'mock (local demo)',
+    retiringModel: 'OpenAI retires this model on January 14, 2027. Clear Model and save to use {{model}}. Check availability with other providers.',
     model: 'Model',
     baseUrlOptional: 'Base URL (optional)',
     secretSetSuffix: ' (set — leave blank to keep)',

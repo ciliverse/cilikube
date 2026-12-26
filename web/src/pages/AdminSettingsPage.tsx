@@ -14,6 +14,18 @@ import { switchTheme } from '@/theme/switchTheme'
 import { formatAppVersion } from '@/lib/version'
 import { useTranslation } from 'react-i18next'
 
+type AISettings = {
+  enabled: boolean
+  provider: string
+  model: string
+  base_url: string
+  api_key_set: boolean
+  ready: boolean
+  default_openai_model?: string
+}
+
+type AISettingsDraft = Pick<AISettings, 'enabled' | 'provider' | 'model' | 'base_url'> & { api_key: string }
+
 export function AdminSettingsPage() {
   const { t } = useTranslation()
   const { clusters } = useCluster()
@@ -38,15 +50,7 @@ export function AdminSettingsPage() {
   })
   const [security, setSecurity] = useState<any>(null)
   const [prefs, setPrefs] = useState<any>(null)
-  const [ai, setAi] = useState({
-    enabled: false,
-    provider: 'mock',
-    base_url: '',
-    model: 'mock',
-    api_key: '',
-    api_key_set: false,
-    ready: false,
-  })
+  const [aiDraft, setAiDraft] = useState<AISettingsDraft | null>(null)
   const [prom, setProm] = useState({
     enabled: false,
     url: '',
@@ -79,8 +83,16 @@ export function AdminSettingsPage() {
   const aiQ = useQuery({
     queryKey: ['settings-ai'],
     enabled: isAdmin,
-    queryFn: () => apiGet<any>('/api/v1/settings/ai'),
+    queryFn: () => apiGet<AISettings>('/api/v1/settings/ai'),
   })
+  // A background refresh must never replace an edit or cache a new API key.
+  const ai = aiDraft ?? {
+    enabled: Boolean(aiQ.data?.enabled),
+    provider: aiQ.data?.provider || 'mock',
+    base_url: aiQ.data?.base_url || '',
+    model: aiQ.data?.model || '',
+    api_key: '',
+  }
   const promQ = useQuery({
     queryKey: ['settings-prometheus'],
     enabled: isAdmin,
@@ -129,20 +141,6 @@ export function AdminSettingsPage() {
       })
     }
   }, [promQ.data])
-
-  useEffect(() => {
-    if (aiQ.data) {
-      setAi({
-        enabled: Boolean(aiQ.data.enabled),
-        provider: aiQ.data.provider || 'mock',
-        base_url: aiQ.data.base_url || '',
-        model: aiQ.data.model || '',
-        api_key: '',
-        api_key_set: Boolean(aiQ.data.api_key_set),
-        ready: Boolean(aiQ.data.ready),
-      })
-    }
-  }, [aiQ.data])
 
   if (!isAdmin) {
     return (
@@ -234,11 +232,12 @@ export function AdminSettingsPage() {
         model: ai.model,
       }
       if (ai.api_key.trim()) body.api_key = ai.api_key.trim()
-      await apiPut('/api/v1/settings/ai', body)
+      const saved = await apiPut<AISettings>('/api/v1/settings/ai', body)
+      await queryClient.cancelQueries({ queryKey: ['settings-ai'] })
+      queryClient.setQueryData(['settings-ai'], saved)
+      setAiDraft(null)
       setMsg(t('adminSettings.aiSaved'))
-      setAi((a) => ({ ...a, api_key: '' }))
-      await aiQ.refetch()
-      await systemQ.refetch()
+      await Promise.all([systemQ.refetch(), queryClient.invalidateQueries({ queryKey: ['ai-status'] })])
     } catch (e: any) {
       setErr(e?.message || t('adminSettings.saveFailed'))
     } finally {
@@ -272,6 +271,8 @@ export function AdminSettingsPage() {
 
   const sys = systemQ.data
   const managed = Boolean(sys?.high_availability)
+  const defaultOpenAIModel = aiQ.data?.default_openai_model || ''
+  const aiReadOnly = !aiQ.data || managed || busy
   const flagLabel = (on: unknown) => (on ? t('adminSettings.on') : t('adminSettings.off'))
   const promTone =
     prom.mode === 'showcase' || (prom.enabled && (prom.url || Object.values(prom.cluster_urls).some(Boolean))) ? 'ok' : prom.enabled ? 'warn' : 'neutral'
@@ -342,11 +343,13 @@ export function AdminSettingsPage() {
       <Card className="space-y-3 p-5">
         <div className="flex flex-wrap items-center gap-2">
           <h2 className="font-display text-lg font-bold tracking-[0.12em]">AI</h2>
-          <Badge tone={ai.ready ? 'ok' : 'warn'}>
-            {ai.ready ? t('adminSettings.ready') : t('adminSettings.notReady')}
+          <Badge tone={aiQ.data?.ready ? 'ok' : 'warn'}>
+            {aiQ.data?.ready ? t('adminSettings.ready') : t('adminSettings.notReady')}
           </Badge>
         </div>
-        <p className="text-xs text-text-dim">{t('adminPages.aiHint')}</p>
+        {defaultOpenAIModel && (
+          <p className="text-xs text-text-dim">{t('adminPages.aiHint', { model: defaultOpenAIModel })}</p>
+        )}
         <p className="text-xs leading-relaxed text-text-dim">{t('adminSettings.mcpHint')}</p>
         <code className="block overflow-x-auto rounded border border-line bg-mist px-3 py-2 font-mono text-[11px] text-text">
           {'POST /api/v1/ai/mcp?clusterId=<id>'}
@@ -355,7 +358,8 @@ export function AdminSettingsPage() {
           <input
             type="checkbox"
             checked={ai.enabled}
-            onChange={(e) => setAi((a) => ({ ...a, enabled: e.target.checked }))}
+            disabled={aiReadOnly}
+            onChange={(e) => setAiDraft({ ...ai, enabled: e.target.checked })}
           />
           {t('adminSettings.enableAi')}
         </label>
@@ -365,7 +369,12 @@ export function AdminSettingsPage() {
             <select
               className="hud-field"
               value={ai.provider}
-              onChange={(e) => setAi((a) => ({ ...a, provider: e.target.value }))}
+              disabled={aiReadOnly}
+              onChange={(e) => setAiDraft({
+                ...ai,
+                provider: e.target.value,
+                model: ai.provider === 'mock' && ai.model === 'mock' ? '' : ai.model,
+              })}
             >
               <option value="mock">{t('adminSettings.providerMock')}</option>
               <option value="openai">openai-compatible</option>
@@ -375,35 +384,43 @@ export function AdminSettingsPage() {
             <span className="hud-label">{t('adminSettings.model')}</span>
             <input
               className="hud-field font-mono text-xs"
-              value={ai.model}
-              onChange={(e) => setAi((a) => ({ ...a, model: e.target.value }))}
-              placeholder="gpt-4o-mini"
+              value={ai.provider === 'mock' ? 'mock' : ai.model}
+              disabled={aiReadOnly || ai.provider === 'mock'}
+              onChange={(e) => setAiDraft({ ...ai, model: e.target.value })}
+              placeholder={defaultOpenAIModel}
             />
+            {defaultOpenAIModel && ai.provider === 'openai' && /^gpt-4o-mini(?:-2024-07-18)?$/.test(ai.model.trim()) && (
+              <span className="block text-xs text-warn" role="status">
+                {t('adminSettings.retiringModel', { model: defaultOpenAIModel })}
+              </span>
+            )}
           </label>
           <label className="block space-y-1 md:col-span-2">
             <span className="hud-label">{t('adminSettings.baseUrlOptional')}</span>
             <input
               className="hud-field font-mono text-xs"
               value={ai.base_url}
-              onChange={(e) => setAi((a) => ({ ...a, base_url: e.target.value }))}
+              disabled={aiReadOnly}
+              onChange={(e) => setAiDraft({ ...ai, base_url: e.target.value })}
               placeholder="https://api.openai.com/v1"
             />
           </label>
           <label className="block space-y-1 md:col-span-2">
             <span className="hud-label">
-              API Key{ai.api_key_set ? t('adminSettings.secretSetSuffix') : ''}
+              API Key{aiQ.data?.api_key_set ? t('adminSettings.secretSetSuffix') : ''}
             </span>
             <input
               type="password"
               className="hud-field font-mono text-xs"
               value={ai.api_key}
-              onChange={(e) => setAi((a) => ({ ...a, api_key: e.target.value }))}
-              placeholder={ai.api_key_set ? '••••••••' : 'sk-…'}
+              disabled={aiReadOnly}
+              onChange={(e) => setAiDraft({ ...ai, api_key: e.target.value })}
+              placeholder={aiQ.data?.api_key_set ? '••••••••' : 'sk-…'}
               autoComplete="new-password"
             />
           </label>
         </div>
-        <Button disabled={busy || managed} onClick={() => void saveAi()}>
+        <Button disabled={aiReadOnly} onClick={() => void saveAi()}>
           {t('adminSettings.saveAi')}
         </Button>
       </Card>

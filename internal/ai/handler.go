@@ -29,23 +29,16 @@ func (h *Handler) Status(c *gin.Context) {
 	if cfg == nil {
 		cfg = configs.GlobalConfig
 	}
-	provider := "mock"
-	model := ""
-	if cfg != nil {
-		model = cfg.AI.Model
-		if cfg.AI.Provider != "" {
-			provider = cfg.AI.Provider
-		}
-	}
+	settings := cfg.AISnapshot()
 	names := make([]string, 0, len(toolDefinitions()))
 	for _, t := range toolDefinitions() {
 		names = append(names, t.Name)
 	}
 	utils.ApiSuccess(c, gin.H{
-		"enabled":  cfg != nil && cfg.AI.Enabled,
-		"ready":    Ready(cfg),
-		"provider": provider,
-		"model":    model,
+		"enabled":  settings.Enabled,
+		"ready":    settings.Ready(),
+		"provider": settings.Provider,
+		"model":    settings.Model,
 		"mcp":      "/api/v1/ai/mcp",
 		"tools":    names,
 	}, "ok")

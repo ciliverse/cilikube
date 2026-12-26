@@ -1737,7 +1737,7 @@ const zh = {
     settingsTitle: '系统设置',
     settingsSubtitle: 'OAuth、安全、AI 与 Prometheus',
     rolesSubtitle: '应用角色与权限',
-    aiHint: '默认 mock 可直接用。切到 openai 时再填 Base URL、Model、API Key（OpenAI-compatible）。',
+    aiHint: 'Mock 无需密钥。使用 OpenAI 时请填写 API Key，模型留空默认使用 {{model}}。兼容服务请按服务商要求填写 Base URL 和模型名。',
     promHint: '请为各集群填写独立的 Prometheus 地址，上游应仅返回该集群的指标。留空可移除绑定。仅在单集群且没有绑定时使用默认地址。',
     promLegacy: '单集群默认地址',
     promShowcaseBanner:
@@ -2553,6 +2553,7 @@ const zh = {
     enableAi: '启用 AI 助手',
     provider: '服务提供方',
     providerMock: 'mock（本地演示）',
+    retiringModel: 'OpenAI 将于 2027 年 1 月 14 日停用此模型。清空模型名并保存可切换到 {{model}}。第三方服务请确认支持的模型。',
     model: '模型',
     baseUrlOptional: 'Base URL（可选）',
     secretSetSuffix: '（已设置，留空则保持不变）',

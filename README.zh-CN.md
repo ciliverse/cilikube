@@ -26,6 +26,8 @@ CiliKube 是开源的 Kubernetes 多集群管理平台。你可以从告警定�
 
 ## 下载 CiliKube 1.8.0
 
+**[AI 兼容性修复 #152](https://github.com/ciliverse/cilikube/issues/152)**　2026 年 12 月 26 日更新了同版本安装包与镜像。OpenAI 模型留空时默认使用 `gpt-6-luna`。若设置中已指定 `gpt-4o-mini`，请在「系统设置 → AI」中清空模型名并保存，或填写服务商支持的模型。Mock 保持本地运行。已安装首版 1.8.0 的用户请[重新下载或拉取镜像](deployments/README.md#refreshing-180)。
+
 | 使用方式 | 下载 |
 | --- | --- |
 | Linux 服务端，内含控制台 | [amd64](https://github.com/ciliverse/cilikube/releases/download/v1.8.0/CiliKube-1.8.0-linux-amd64.tar.gz) · [arm64](https://github.com/ciliverse/cilikube/releases/download/v1.8.0/CiliKube-1.8.0-linux-arm64.tar.gz) · [配置说明](deployments/linux/README.md) |

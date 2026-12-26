@@ -16,6 +16,16 @@ Release mode requires a strong `JWT_SECRET` and exactly 32 bytes for `ENCRYPTION
 
 Use a dedicated least-privilege identity when registering a cluster. For a reverse proxy, terminate TLS, proxy WebSockets and disable buffering for streaming responses. Keep `/metrics` private. Configure external monitoring, identity, log and backup services separately. Check readiness at `/ready` on the backend and compare `/api/v1/system/version` with **About CiliKube** in the browser.
 
+## Refreshing 1.8.0
+
+The [AI fix for #152](https://github.com/ciliverse/cilikube/issues/152) replaces the original 1.8.0 builds from commit `72f456eee4` under the same tags. Use the current [server release](https://github.com/ciliverse/cilikube/releases/tag/v1.8.0) or [desktop release](https://github.com/ciliverse/cilikube/releases/tag/v1.8.0-desktop.1). Back up data and keys first. Keep the original configuration and verify the new `git_commit` at `/api/v1/system/version` against the release notes.
+
+- **Portable and desktop** — Download the replacement package and its current `SHA256SUMS`, verify it, stop the old process and replace the program files.
+- **Compose** — Run `docker compose -f compose.yaml pull` followed by `docker compose -f compose.yaml up -d --force-recreate --wait` from the original directory. Offline, load the new archive and use `--pull never` instead of pulling. Retain the project name, volumes and keys.
+- **Kubernetes** — Refresh the backend and frontend together. A cached `v1.8.0` with `IfNotPresent` can reuse the old build. Use the new digests in `images.json` or set `backend.image.pullPolicy` and `frontend.image.pullPolicy` to `Always` for the rollout, keeping your existing Helm values and secrets. An offline cluster needs the new images in its local registry or on each node.
+
+Check [AI settings](../api/v1/README.md#ai-provider-settings) after upgrading. A model explicitly pinned in an older configuration stays pinned.
+
 ## Upgrade and rollback
 
 1. Review release notes, the [configuration example](../configs/config.prod.example.yaml) and [API changes](../api/v1/README.md). Pause changes and check for active jobs.

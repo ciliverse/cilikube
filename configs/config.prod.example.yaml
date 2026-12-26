@@ -113,7 +113,7 @@ ai:
   enabled: true
   provider: mock
   base_url: ""
-  model: mock
+  model: "" # Use the default for the selected provider. Set an explicit ID for custom gateways.
   api_key: ""
 
 clusters: []

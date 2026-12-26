@@ -106,6 +106,10 @@ jobs:
           done
           test "$(find . -type f | wc -l)" -eq 5
           sha256sum CiliKube-* > SHA256SUMS
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            echo "::notice::Existing release retained. Refresh all five tested desktop artifacts and SHA256SUMS together."
+            exit 0
+          fi
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --latest=false \
             --title "CiliKube Desktop $version (${GITHUB_REF_NAME##*.})" \
             --notes "Windows x64 (setup and portable), macOS (Apple Silicon and Intel), and Linux x64. Verify SHA256SUMS before opening these unsigned packages. See the [desktop guide](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/desktop/README.md) and the [server release](https://github.com/$GITHUB_REPOSITORY/releases/tag/v$version)." \

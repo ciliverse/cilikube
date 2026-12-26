@@ -26,6 +26,8 @@ CiliKube is an open-source Kubernetes console for teams managing multiple cluste
 
 ## Get CiliKube 1.8.0
 
+**[AI compatibility fix #152](https://github.com/ciliverse/cilikube/issues/152)** · The 1.8.0 packages and images were refreshed on December 26, 2026. An empty OpenAI model now defaults to `gpt-6-luna`. If you pinned `gpt-4o-mini`, clear Model under **Settings → AI** and save, or select a model your provider supports. Mock stays local. [Refresh an existing 1.8.0 installation](deployments/README.md#refreshing-180).
+
 | Distribution | Download |
 | --- | --- |
 | Linux server with console | [amd64](https://github.com/ciliverse/cilikube/releases/download/v1.8.0/CiliKube-1.8.0-linux-amd64.tar.gz) · [arm64](https://github.com/ciliverse/cilikube/releases/download/v1.8.0/CiliKube-1.8.0-linux-arm64.tar.gz) · [Setup](deployments/linux/README.md) |
