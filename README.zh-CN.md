@@ -7,10 +7,19 @@
   <span><a href="./README.md">English</a> | 中文</span>
 </div>
 
-<p align="center">
+<div align="center">
   <img src="https://img.shields.io/badge/Source-v1.8.0-blue?style=flat-square" alt="Source v1.8.0">
+  <img src="https://img.shields.io/badge/Frontend-React%2019-61DAFB?style=flat-square&logo=react" alt="React 19">
+  <img src="https://img.shields.io/badge/Frontend-TypeScript%207-blue?style=flat-square&logo=typescript" alt="TypeScript 7">
+  <img src="https://img.shields.io/badge/Frontend-Vite%208-blue?style=flat-square&logo=vite" alt="Vite 8">
+  <img src="https://img.shields.io/badge/Frontend-Tailwind%204-38BDF8?style=flat-square&logo=tailwindcss" alt="Tailwind 4">
+  <img src="https://img.shields.io/badge/Backend-Go%201.26+-blue?style=flat-square&logo=go" alt="Go 1.26+">
+  <img src="https://img.shields.io/badge/Backend-Gin-blue?style=flat-square&logo=gin" alt="Gin">
+  <img src="https://img.shields.io/badge/Kubernetes-1.36.2-blue?style=flat-square&logo=kubernetes" alt="Kubernetes 1.36.2">
   <img src="https://img.shields.io/badge/License-AGPL--3.0-red?style=flat-square" alt="License: AGPL-3.0">
-</p>
+  <img src="https://img.shields.io/github/stars/ciliverse/cilikube?style=social" alt="GitHub Stars">
+  <img src="https://img.shields.io/github/forks/ciliverse/cilikube?style=social" alt="GitHub Forks">
+</div>
 
 CiliKube 是开源的 Kubernetes 多集群管理平台。你可以用只读 AI 工作台排查异常 Pod，再在控制台核对并确认变更。
 
@@ -20,9 +29,9 @@ CiliKube 是开源的 Kubernetes 多集群管理平台。你可以用只读 AI �
 
 ![TRON 深色 AI 工作台，查看当前集群、命名空间和可用的只读排障任务](docs/tron/zh-ai-dark.png)
 
-**资源概览** · TRON Light · [集群总览](#控制台预览)
+**资源概览** · TRON · [集群总览](#控制台预览)
 
-![TRON Light 资源概览，查看值班待办、近期事件、资源数量和节点用量](docs/tron/zh-overview-light.png)
+![TRON 资源概览，查看值班待办、近期事件、资源数量和节点用量](docs/tron/zh-overview-dark.png)
 
 演示站使用模拟数据。在登录页或顶栏切换 **TRON** 和 **TRON Light**。下载包和容器镜像仍为 1.8.0。
 
@@ -119,16 +128,6 @@ kubectl -n cilikube port-forward svc/cilikube-frontend 8888:80
 </details>
 
 ## 🚀 技术架构
-
-<p>
-  <img src="https://img.shields.io/badge/Frontend-React%2019-61DAFB?style=flat-square&logo=react" alt="React 19">
-  <img src="https://img.shields.io/badge/Frontend-TypeScript%207-blue?style=flat-square&logo=typescript" alt="TypeScript 7">
-  <img src="https://img.shields.io/badge/Frontend-Vite%208-blue?style=flat-square&logo=vite" alt="Vite 8">
-  <img src="https://img.shields.io/badge/Frontend-Tailwind%204-38BDF8?style=flat-square&logo=tailwindcss" alt="Tailwind 4">
-  <img src="https://img.shields.io/badge/Backend-Go%201.26+-blue?style=flat-square&logo=go" alt="Go 1.26+">
-  <img src="https://img.shields.io/badge/Backend-Gin-blue?style=flat-square&logo=gin" alt="Gin">
-  <img src="https://img.shields.io/badge/Kubernetes-1.36.2-blue?style=flat-square&logo=kubernetes" alt="Kubernetes 1.36.2">
-</p>
 
 **系统要求**:
 - Node.js 24.x, pnpm 10.33.0
@@ -281,11 +280,6 @@ go build -o bin/cilikube cmd/server/main.go
 </details>
 
 ## 🌟 项目支持
-
-<p>
-  <img src="https://img.shields.io/github/stars/ciliverse/cilikube?style=social" alt="GitHub Stars">
-  <img src="https://img.shields.io/github/forks/ciliverse/cilikube?style=social" alt="GitHub Forks">
-</p>
 
 感谢您对 CiliKube 的关注。如果您认为本项目对您的 Kubernetes 管理工作具有价值，请考虑为仓库点亮星标 ⭐。社区支持是推动项目持续发展和改进的重要动力。
 

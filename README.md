@@ -7,10 +7,19 @@
   <span>English | <a href="./README.zh-CN.md">中文</a></span>
 </div>
 
-<p align="center">
+<div align="center">
   <img src="https://img.shields.io/badge/Source-v1.8.0-blue?style=flat-square" alt="Source v1.8.0">
+  <img src="https://img.shields.io/badge/Frontend-React%2019-61DAFB?style=flat-square&logo=react" alt="React 19">
+  <img src="https://img.shields.io/badge/Frontend-TypeScript%207-blue?style=flat-square&logo=typescript" alt="TypeScript 7">
+  <img src="https://img.shields.io/badge/Frontend-Vite%208-blue?style=flat-square&logo=vite" alt="Vite 8">
+  <img src="https://img.shields.io/badge/Frontend-Tailwind%204-38BDF8?style=flat-square&logo=tailwindcss" alt="Tailwind 4">
+  <img src="https://img.shields.io/badge/Backend-Go%201.26+-blue?style=flat-square&logo=go" alt="Go 1.26+">
+  <img src="https://img.shields.io/badge/Backend-Gin-blue?style=flat-square&logo=gin" alt="Gin">
+  <img src="https://img.shields.io/badge/Kubernetes-1.36.2-blue?style=flat-square&logo=kubernetes" alt="Kubernetes 1.36.2">
   <img src="https://img.shields.io/badge/License-AGPL--3.0-red?style=flat-square" alt="License: AGPL-3.0">
-</p>
+  <img src="https://img.shields.io/github/stars/ciliverse/cilikube?style=social" alt="GitHub Stars">
+  <img src="https://img.shields.io/github/forks/ciliverse/cilikube?style=social" alt="GitHub Forks">
+</div>
 
 CiliKube is an open-source Kubernetes console for managing multiple clusters. Investigate failing Pods with read-only AI and review changes before applying them.
 
@@ -20,9 +29,9 @@ CiliKube is an open-source Kubernetes console for managing multiple clusters. In
 
 ![TRON AI workspace with read-only tasks, the selected cluster and namespace, and the mock model](docs/tron/en-ai-dark.png)
 
-**Resource overview** · TRON Light · [Fleet](#console-preview)
+**Resource overview** · TRON · [Fleet](#console-preview)
 
-![TRON Light resource overview with pending tasks, recent events, resource counts and node usage](docs/tron/en-overview-light.png)
+![TRON resource overview with pending tasks, recent events, resource counts and node usage](docs/tron/en-overview-dark.png)
 
 The demo uses simulated data. Switch between **TRON** and **TRON Light** at sign-in or in the top bar. Downloads and container images remain at 1.8.0.
 
@@ -119,16 +128,6 @@ The [desktop app](desktop/README.md) runs the console and a local Go server on l
 </details>
 
 ## 🚀 Technology Stack
-
-<p>
-  <img src="https://img.shields.io/badge/Frontend-React%2019-61DAFB?style=flat-square&logo=react" alt="React 19">
-  <img src="https://img.shields.io/badge/Frontend-TypeScript%207-blue?style=flat-square&logo=typescript" alt="TypeScript 7">
-  <img src="https://img.shields.io/badge/Frontend-Vite%208-blue?style=flat-square&logo=vite" alt="Vite 8">
-  <img src="https://img.shields.io/badge/Frontend-Tailwind%204-38BDF8?style=flat-square&logo=tailwindcss" alt="Tailwind 4">
-  <img src="https://img.shields.io/badge/Backend-Go%201.26+-blue?style=flat-square&logo=go" alt="Go 1.26+">
-  <img src="https://img.shields.io/badge/Backend-Gin-blue?style=flat-square&logo=gin" alt="Gin">
-  <img src="https://img.shields.io/badge/Kubernetes-1.36.2-blue?style=flat-square&logo=kubernetes" alt="Kubernetes 1.36.2">
-</p>
 
 **System Requirements**:
 - Node.js 24.x, pnpm 10.33.0
@@ -281,11 +280,6 @@ Highlights vs earlier releases:
 </details>
 
 ## 🌟 Project Support
-
-<p>
-  <img src="https://img.shields.io/github/stars/ciliverse/cilikube?style=social" alt="GitHub Stars">
-  <img src="https://img.shields.io/github/forks/ciliverse/cilikube?style=social" alt="GitHub Forks">
-</p>
 
 We appreciate your interest in CiliKube. If you find this project valuable for your Kubernetes management needs, please consider starring the repository ⭐. Community support drives continuous development and improvement.
 
